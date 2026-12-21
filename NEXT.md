@@ -6,7 +6,7 @@
 ## 2026-12-21 · 图标换成太阳
 
 - `assets/icon.png`（1024×1024，四角透明）与 `assets/icon.ico`（16–256 多尺寸）重新生成为
-  「深蓝圆角底 + 橙黄太阳 + 圆头射线」，替代原来的草方块。
+  「深蓝圆角底 + 正中间一枚橙红色圆盘（无光芒射线）」，替代原来的草方块。
 - `uiqt/app.py`：新增 `ML._asset_path()`（源码运行找项目目录，PyInstaller 打包后找 `sys._MEIPASS`）；
   `__init__` 里 `setWindowIcon(QIcon(assets/icon.png))`，顶栏左侧 logo 从文字「ML」换成 36px 太阳图标。
 - 重新打包：`MorningLauncher.exe`（47.2 MB，22:45）、`MorningLauncher-exe.zip`（50.5 MB）；
