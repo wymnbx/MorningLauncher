@@ -3,6 +3,15 @@
 > 2026-12-13 中午更新。代码全部落盘在 `H:\mc\MCBEJA\MorningLauncher`，
 > `uiqt\app.py` / `core\bedrock.py` 编译通过，冒烟测试 32 项全过。
 
+## 2026-12-21 · 图标换成太阳
+
+- `assets/icon.png`（1024×1024，四角透明）与 `assets/icon.ico`（16–256 多尺寸）重新生成为
+  「深蓝圆角底 + 橙黄太阳 + 圆头射线」，替代原来的草方块。
+- `uiqt/app.py`：新增 `ML._asset_path()`（源码运行找项目目录，PyInstaller 打包后找 `sys._MEIPASS`）；
+  `__init__` 里 `setWindowIcon(QIcon(assets/icon.png))`，顶栏左侧 logo 从文字「ML」换成 36px 太阳图标。
+- 重新打包：`MorningLauncher.exe`（47.2 MB，22:45）、`MorningLauncher-exe.zip`（50.5 MB）；
+  已用 `ExtractAssociatedIcon` 核对 exe 内嵌图标就是太阳。
+
 ## 2026-12-21 · v1.0.0：GitHub 自动检查更新 + 弹窗提示 + 一键更新
 
 **改动**：

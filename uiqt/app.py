@@ -2030,6 +2030,9 @@ class ML(QWidget):
         self.bus.gdkDone.connect(self._on_gdk_done)
         self.bus.updDone.connect(self._on_upd_done)
 
+        icon = self._asset_path(os.path.join("assets", "icon.png"))
+        if icon:
+            self.setWindowIcon(QIcon(icon))
         self.setWindowTitle(f"Morning Launcher v{appupdate.APP_VERSION} · Qt")
         self.setMinimumSize(1000, 680)
         self.resize(1200, 820)
@@ -2289,10 +2292,19 @@ class ML(QWidget):
         logo = Card(self, 12, tier="inner")
         logo.setFixedSize(50, 50)
         lt = QVBoxLayout(logo)
-        lt.setContentsMargins(0, 0, 0, 0)
-        lm = self.lab("ML", "accent", 17, True)
-        lm.setAlignment(Qt.AlignCenter)
-        lt.addWidget(lm)
+        lt.setContentsMargins(6, 6, 6, 6)
+        icon = self._asset_path(os.path.join("assets", "icon.png"))
+        if icon:
+            il = QLabel(logo)
+            il.setAlignment(Qt.AlignCenter)
+            il.setStyleSheet("background: transparent; border: none;")
+            il.setPixmap(QPixmap(icon).scaled(36, 36, Qt.KeepAspectRatio,
+                                              Qt.SmoothTransformation))
+            lt.addWidget(il)
+        else:
+            lm = self.lab("ML", "accent", 17, True)
+            lm.setAlignment(Qt.AlignCenter)
+            lt.addWidget(lm)
         h.addWidget(logo)
         titles = QVBoxLayout()
         titles.setContentsMargins(10, 0, 0, 0)
@@ -6636,6 +6648,19 @@ class ML(QWidget):
         tips.body.addLayout(bh)
         v.addStretch(1)
         return host
+
+    @staticmethod
+    def _asset_path(rel: str) -> str:
+        """资源文件定位：源码运行在项目目录；打包后在 PyInstaller 解包目录。"""
+        bases = []
+        if getattr(sys, "frozen", False) and getattr(sys, "_MEIPASS", None):
+            bases.append(sys._MEIPASS)
+        bases.append(PROJ)
+        for b in bases:
+            p = os.path.join(b, rel)
+            if os.path.exists(p):
+                return p
+        return ""
 
     def _open_url(self, url: str) -> None:
         try:
