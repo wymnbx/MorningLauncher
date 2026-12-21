@@ -3,6 +3,39 @@
 > 2026-12-13 中午更新。代码全部落盘在 `H:\mc\MCBEJA\MorningLauncher`，
 > `uiqt\app.py` / `core\bedrock.py` 编译通过，冒烟测试 32 项全过。
 
+## 2026-12-21 · v1.0.0：GitHub 自动检查更新 + 弹窗提示 + 一键更新
+
+**改动**：
+
+- 新增 `core/update.py`：`APP_VERSION = "1.0.0"`、`REPO = "wymnbx/MorningLauncher"`。
+  `check()` 先走 `api.github.com/repos/<repo>/releases/latest`，失败换 `gh-proxy.com` 镜像，
+  再不行用 `releases/latest` 的 302 跳转拿 tag 兜底（只有版本号）；仓库还没发过 Release 时
+  当成「已是最新」而不是报错。`parse_ver` / `is_newer` 做版本比较（支持 `v` 前缀、多段）。
+  `pick_asset` 优先挑 `MorningLauncher-exe.zip`，其次任意 `.zip` / `.exe`；`download_asset`
+  带进度回调、直连失败自动走 gh-proxy；`extract_exe` 从 zip 里解出 `MorningLauncher.exe`；
+  `apply_update` 把新 exe 暂存为同目录 `_update_new.exe` 并写 `_update.bat`（等当前进程退出
+  → 最多 10 次尝试覆盖 exe → 重新启动 → 删掉自己）；`launch_bat` 无窗口拉起。
+- `uiqt/app.py`：新增 `UpdateDialog(GlassDialog)`——标题「发现新版本 vX.Y.Z」、当前→最新版本、
+  发布日期、可滚动的发布说明、进度条、「一键更新 / 打开发布页 / 稍后再说」三个按钮；
+  下载失败可重试；不是 exe 运行时只提示已下载路径。
+  顶栏新增 `btn_update`（发现新版本时显示橙色「新版本 vX.Y.Z」，点击重开更新窗）。
+  `ML.__init__` 启动 1.8 秒后自动 `_check_update(False)`（受 `auto_check_update` 开关控制，
+  `ML_QUIET=1` 的截图/测试环境不自动查）；`_on_upd_done` 有新版本直接弹窗 + 写日志 + 状态栏提示。
+  设置 → 关于：显示 `版本：v1.0.0`，新增「检查更新」区块（状态文字、检查更新按钮、
+  「启动启动器时自动检查更新」勾选框、打开发布页 / GitHub 仓库按钮）。
+  窗口标题改为 `Morning Launcher v1.0.0 · Qt`。
+- `core/config.py`：DEFAULTS 新增 `auto_check_update: True`。
+- `version_info.txt`：1.3.1.0 → 1.0.0.0（filevers / prodvers / FileVersion / ProductVersion）。
+- 测试：`%TEMP%\ml_upd_e2e.py` 用本地 HTTP 服务模拟附件，验证下载进度、解压、
+  `apply_update` 写 bat、bat 覆盖替换全通过；offscreen 冒烟验证弹窗构造、失败重试路径、
+  关于页；实测 `update.check()` 直连 api.github.com 0.67s 返回 404（当前还没发 Release）。
+- 已重新打包：`MorningLauncher.exe`（46.5 MB）、`MorningLauncher-exe.zip`（48.9 MB，21:47）。
+
+**注意**：一键更新自动替换只在「打包成 exe 运行」时生效（`sys.frozen`）；源码运行时
+只下载到 `%TEMP%\MorningLauncher_update\` 并提示手动替换。发版时 Release 必须挂上
+`MorningLauncher-exe.zip`（或任意含 `MorningLauncher.exe` 的 zip / 直接 exe）附件，
+「一键更新」才有东西可下。
+
 ## 2026-12-21 · 基岩版版本隔离：实例页开关 + 地图编辑器/内容页按隔离找存档
 
 **现象**：额外功能 → 地图编辑器，基岩版实例 `1.26.7003.0` 显示 0 个存档，路径是

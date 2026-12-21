@@ -26,7 +26,7 @@ from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QParallelAnimationGro
                             Signal, qVersion)
 from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QPainter, QPen, QPixmap,
                            QRadialGradient)
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog,
                                QFileDialog,
                                QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QPlainTextEdit,
@@ -38,7 +38,8 @@ PSIDE_VER = getattr(PySide6, "__version__", "6.x")
 
 from core import (accounts, bedrock, catalog, doctor, download, dropdetect, gameopts,
                   gamedata, hotcache, instances, inv, items, javaruntime, jre,
-                  launcher_java, loaders, paths, thumbs, winwait, worldedit, worlds)
+                  launcher_java, loaders, paths, thumbs, update as appupdate,
+                  winwait, worldedit, worlds)
 from core.worldedit import DIFFICULTIES, GAMEMODES, RULES
 from core import config as core_config
 
@@ -104,6 +105,9 @@ class Bus(QObject):
     gdRows = Signal(object, str)          # rows, err
     gdkDone = Signal(bool, str, object)   # ok, msg, info
     pcDone = Signal(str, bool, str)       # 动作(host/join), ok, msg（PaperConnect 后台线程回主线程用）
+    updDone = Signal(object, bool)        # 检查更新结果 dict, 是否手动点的
+    updProg = Signal(object)              # (已下载字节, 总字节)
+    updReady = Signal(object)             # 下载/替换结果 dict(ok, bat/msg/path)
 
 
 class DropHint(QWidget):
@@ -651,6 +655,139 @@ class VersionDialog(GlassDialog):
             self.rows.addWidget(card)
         self.win.style_widgets(self)
         self.win._auto_text()
+
+
+class UpdateDialog(GlassDialog):
+    """发现新版本时弹出的更新窗：发布说明 + 一键更新（下载、替换、重启）。"""
+
+    def __init__(self, win: "ML", info: dict):
+        newer = bool(info.get("newer"))
+        ver = info.get("version") or "?"
+        title = f"发现新版本 v{ver}" if newer else "检查更新"
+        super().__init__(win, title, 580, 470)
+        self.info = info
+        self._busy = False
+        v = self.body
+        v.addWidget(win.lab(f"当前版本 v{appupdate.APP_VERSION}　→　最新版本 v{ver}",
+                            "text", 11, True))
+        pub = str(info.get("published") or "")[:10]
+        sub = (f"发布于 {pub}" if pub else "") + (f" · 更新包 {len(info.get('assets') or [])} 个" if info.get("assets") else "")
+        if sub.strip(" ·"):
+            v.addWidget(win.lab(sub.strip(" ·"), "dim", 9))
+        notes = str(info.get("notes") or "").strip()
+        self.notes = QPlainTextEdit()
+        self.notes.setReadOnly(True)
+        self.notes.setPlainText(notes or "（这个版本没有填写发布说明，点「打开发布页」查看。）")
+        self.notes.setFixedHeight(230)
+        v.addWidget(self.notes, 1)
+        self.state = win.lab("点「一键更新」会自动下载新版、替换启动器并重启。", "dim", 9)
+        self.state.setWordWrap(True)
+        v.addWidget(self.state)
+        self.bar = QProgressBar()
+        self.bar.setRange(0, 100)
+        self.bar.setValue(0)
+        self.bar.setTextVisible(False)
+        self.bar.setFixedHeight(6)
+        self.bar.setVisible(False)
+        v.addWidget(self.bar)
+        h = QHBoxLayout()
+        h.setSpacing(8)
+        self.btn_go = Btn(win, "一键更新", "accent", parent=self.card)
+        self.btn_go.clicked.connect(self._go)
+        self.btn_page = Btn(win, "打开发布页", "soft", parent=self.card)
+        self.btn_page.clicked.connect(
+            lambda: win._open_url(info.get("url") or appupdate.REPO_URL))
+        self.btn_later = Btn(win, "稍后再说", "ghost", parent=self.card)
+        self.btn_later.clicked.connect(self.reject)
+        h.addWidget(self.btn_go)
+        h.addWidget(self.btn_page)
+        h.addStretch(1)
+        h.addWidget(self.btn_later)
+        v.addLayout(h)
+        win.bus.updProg.connect(self._on_prog)
+        win.bus.updReady.connect(self._on_ready)
+        if not info.get("assets"):
+            self.btn_go.setVisible(False)
+            self.state.setText("这次只查到了版本号，没有拿到发布附件；点「打开发布页」手动下载新版。")
+        self.win.style_widgets(self)
+        self.win._auto_text()
+
+    def _on_prog(self, p) -> None:
+        try:
+            got, total = max(0, int(p[0])), max(0, int(p[1]))
+            self.bar.setVisible(True)
+            if total:
+                self.bar.setRange(0, 100)
+                self.bar.setValue(max(0, min(100, int(got * 100 / total))))
+                self.state.setText(f"正在下载更新包… {got / 1048576:.1f} / {total / 1048576:.1f} MB")
+            else:
+                self.bar.setRange(0, 0)
+                self.state.setText(f"正在下载更新包… {got / 1048576:.1f} MB")
+        except (RuntimeError, IndexError, TypeError, ValueError):
+            pass
+
+    def _on_ready(self, res) -> None:
+        if not isinstance(res, dict):
+            return
+        try:
+            if not res.get("ok"):
+                self._busy = False
+                self.btn_go.setEnabled(True)
+                self.btn_go.setText("重试一键更新")
+                self.bar.setVisible(False)
+                self.state.setText(f"更新失败：{res.get('msg') or '未知错误'}")
+                return
+            if res.get("bat"):
+                self.btn_go.setEnabled(False)
+                self.btn_go.setText("正在重启…")
+                self.state.setText("下载完成，正在替换并重启启动器…")
+                appupdate.launch_bat(res["bat"])
+                QTimer.singleShot(400, QApplication.quit)
+                return
+            # 源码运行 / 没有写权限：已经下载好了，手动替换
+            self._busy = False
+            self.btn_go.setEnabled(True)
+            self.btn_go.setText("一键更新")
+            self.bar.setVisible(False)
+            path = str(res.get("path") or "")
+            self.state.setText(str(res.get("msg") or "") + (f"\n已下载到：{path}" if path else ""))
+        except RuntimeError:
+            pass
+
+    def _go(self) -> None:
+        if self._busy:
+            return
+        info = self.info or {}
+        asset = appupdate.pick_asset(info)
+        if asset is None:
+            self.state.setText("这个版本没有可下载的更新附件，请点「打开发布页」手动下载。")
+            return
+        self._busy = True
+        self.btn_go.setEnabled(False)
+        self.btn_go.setText("正在下载…")
+        self.bar.setVisible(True)
+        self.bar.setRange(0, 0)
+        self.state.setText("正在连接 GitHub 下载更新包…")
+        win = self.win
+
+        def work() -> None:
+            try:
+                tmp = os.path.join(tempfile.gettempdir(), "MorningLauncher_update")
+                os.makedirs(tmp, exist_ok=True)
+                dest = os.path.join(tmp, asset["name"])
+                appupdate.download_asset(
+                    asset["url"], dest,
+                    progress=lambda g, t: win.bus.updProg.emit((g, t)))
+                new_exe = appupdate.extract_exe(dest, tmp)
+                ok, bat_or_msg = appupdate.apply_update(new_exe)
+                if ok:
+                    win.bus.updReady.emit({"ok": True, "bat": bat_or_msg, "path": new_exe})
+                else:
+                    win.bus.updReady.emit({"ok": True, "msg": str(bat_or_msg), "path": new_exe})
+            except Exception as e:  # noqa: BLE001
+                win.bus.updReady.emit({"ok": False, "msg": str(e)})
+
+        threading.Thread(target=work, daemon=True).start()
 
 
 class ItemPanel(QWidget):
@@ -1872,6 +2009,7 @@ class ML(QWidget):
         self.content_inst = ""          # 内容页自己选的实例（默认跟当前实例）
         self.content_bed_inst = ""      # 基岩侧同理，存实例目录路径
         self.dlg: VersionDialog | None = None
+        self._upd: dict = {}
         self._icons: dict[str, list[QLabel]] = {}
         self.bus = Bus()
         self.bus.scanDone.connect(self._on_scan)
@@ -1890,8 +2028,9 @@ class ML(QWidget):
         self.bus.preHits.connect(self._on_pre_hits)
         self.bus.gdRows.connect(self._on_gd_rows)
         self.bus.gdkDone.connect(self._on_gdk_done)
+        self.bus.updDone.connect(self._on_upd_done)
 
-        self.setWindowTitle("Morning Launcher · Qt")
+        self.setWindowTitle(f"Morning Launcher v{appupdate.APP_VERSION} · Qt")
         self.setMinimumSize(1000, 680)
         self.resize(1200, 820)
         self.bd = Backdrop(self)
@@ -1915,6 +2054,9 @@ class ML(QWidget):
         self.scan()
         self.load_hot()
         self._setup_drops()
+        # 启动后自动去 GitHub Releases 看看有没有新版本；有就弹窗提示一键更新
+        if bool(self.cfg.get("auto_check_update", True)) and not os.environ.get("ML_QUIET"):
+            QTimer.singleShot(1800, lambda: self._check_update(False))
 
     # ---------------------------------------------------------------- 拖进来就导入
     def _setup_drops(self) -> None:
@@ -2171,6 +2313,11 @@ class ML(QWidget):
         h.addWidget(self.head_hint)
         self.btn_refresh = Btn(self, "刷新", "soft")
         self.btn_refresh.clicked.connect(self.scan)
+        self.btn_update = Btn(self, "发现新版本", "accent")
+        self.btn_update.setVisible(False)
+        self.btn_update.setToolTip("发现新版本，点这里查看并一键更新")
+        self.btn_update.clicked.connect(self._show_update_dialog)
+        h.addWidget(self.btn_update)
         h.addWidget(self.btn_refresh)
 
         h.addSpacing(10)
@@ -6438,14 +6585,41 @@ class ML(QWidget):
     # ---- 关于
     def _tab_about(self) -> QWidget:
         host, v = self._tab_host()
-        ab = self._sect(v, "Morning Launcher", "Qt 版 · 扁平 2D · 真透明")
-        for line in (f"界面：PySide6 {PSIDE_VER} / Qt {qVersion()}",
+        ab = self._sect(v, "Morning Launcher", f"Qt 版 · v{appupdate.APP_VERSION} · 扁平 2D · 真透明")
+        for line in (f"版本：v{appupdate.APP_VERSION}",
+                     f"界面：PySide6 {PSIDE_VER} / Qt {qVersion()}",
                      f"配置：{self.cfg.path}",
                      f"游戏目录：{self.mc_dir()}",
                      f"版本：{len(self.versions)} 个 · Java 运行时 {len(self.javas)} 个"):
             lab = self.lab(line, "dim", 9)
             lab.setWordWrap(True)
             ab.body.addWidget(lab)
+
+        up = self._sect(v, "检查更新", f"自动从 GitHub 仓库 {appupdate.REPO} 的 Releases 检查新版本")
+        uh = QHBoxLayout()
+        uh.setSpacing(8)
+        cur = self._upd.get("version") if (self._upd and self._upd.get("newer")) else ""
+        self.upd_lab = self.lab(
+            f"当前版本 v{appupdate.APP_VERSION}" + (f" · 发现新版本 v{cur}" if cur else ""),
+            "dim", 9)
+        self.upd_lab.setWordWrap(True)
+        uh.addWidget(self.upd_lab, 1)
+        ub = Btn(self, "检查更新", "accent", parent=up)
+        ub.clicked.connect(lambda: self._check_update(True))
+        uh.addWidget(ub)
+        up.body.addLayout(uh)
+        self.upd_chk = self._chk(up.body, "启动启动器时自动检查更新，有新版本弹窗提示",
+                                 "auto_check_update", True)
+        ubr = QHBoxLayout()
+        ubr.setSpacing(8)
+        gb = Btn(self, "打开发布页", "soft", parent=up)
+        gb.clicked.connect(lambda: self._open_url(appupdate.REPO_URL + "/releases"))
+        gr = Btn(self, "GitHub 仓库", "ghost", parent=up)
+        gr.clicked.connect(lambda: self._open_url(appupdate.REPO_URL))
+        ubr.addWidget(gb)
+        ubr.addWidget(gr)
+        ubr.addStretch(1)
+        up.body.addLayout(ubr)
 
         tips = self._sect(v, "键位与习惯", "")
         for line in ("回车 = 搜索 / 确定，Esc = 关闭小窗",
@@ -6462,6 +6636,59 @@ class ML(QWidget):
         tips.body.addLayout(bh)
         v.addStretch(1)
         return host
+
+    def _open_url(self, url: str) -> None:
+        try:
+            if url:
+                os.startfile(url)  # noqa: S606
+        except Exception as e:  # noqa: BLE001
+            self.log(f"打不开链接：{e}", "err")
+
+    # ---------------------------------------------------------------- 更新
+    def _check_update(self, manual: bool = False) -> None:
+        if manual and getattr(self, "upd_lab", None) is not None:
+            self.upd_lab.setText("正在检查更新…")
+            self.status.setText("正在检查更新…")
+        self.log("[更新] 正在检查 GitHub 最新版本…", "dim")
+
+        def work() -> None:
+            info = appupdate.check()
+            self.bus.updDone.emit(info, bool(manual))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_upd_done(self, info: dict, manual: bool) -> None:
+        info = info if isinstance(info, dict) else {"ok": False, "err": "返回异常"}
+        if not info.get("ok"):
+            self.log(f"[更新] 检查失败：{info.get('err')}", "dim")
+            if manual:
+                if getattr(self, "upd_lab", None) is not None:
+                    self.upd_lab.setText(f"检查失败：{info.get('err')}")
+                self.status.setText(f"检查更新失败：{info.get('err')}")
+            return
+        self._upd = info
+        ver = info.get("version") or "?"
+        if info.get("newer"):
+            self.btn_update.setText(f"新版本 v{ver}")
+            self.btn_update.setVisible(True)
+            self.log(f"[更新] 发现新版本 v{ver}（当前 v{appupdate.APP_VERSION}）", "ok")
+            if getattr(self, "upd_lab", None) is not None:
+                self.upd_lab.setText(f"当前版本 v{appupdate.APP_VERSION} · 发现新版本 v{ver}")
+            self.status.setText(f"发现新版本 v{ver}，点右上角「新版本 v{ver}」查看并一键更新")
+            UpdateDialog(self, info).show_centered()
+        else:
+            self.btn_update.setVisible(False)
+            self.log(f"[更新] 已是最新版本 v{appupdate.APP_VERSION}", "dim")
+            if manual:
+                if getattr(self, "upd_lab", None) is not None:
+                    self.upd_lab.setText(f"已是最新版本 v{appupdate.APP_VERSION}")
+                self.status.setText(f"已是最新版本 v{appupdate.APP_VERSION}")
+
+    def _show_update_dialog(self) -> None:
+        if self._upd and self._upd.get("ok"):
+            UpdateDialog(self, self._upd).show_centered()
+        else:
+            self._check_update(True)
 
     def _set_mem_changed(self, v: int) -> None:
         v = max(1024, (v // 256) * 256)

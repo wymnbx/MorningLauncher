@@ -76,6 +76,8 @@ DEFAULTS = {
     "custom_buttons": [],
     # 设置页上次停留的分类（java / bedrock / download / personalize / other）
     "settings_cat": "java",
+    # 启动时自动从 GitHub Releases 检查新版本
+    "auto_check_update": True,
 }
 
 
