@@ -1,0 +1,41 @@
+name: build-windows-exe
+
+# 推到 GitHub 后，这个流程会在云端 Windows 机器上打出 MorningLauncher.exe，
+# 从 Actions 页面的 Artifacts 里下载即可，本机不需要装 Python。
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller pillow PySide6-Essentials
+
+      # 入口是 uiqt/app.py（Qt 版），一次打成单文件 exe（不再依赖 .spec 文件）
+      - name: 打包
+        run: >-
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --name MorningLauncher
+          --collect-submodules core
+          --icon assets/icon.ico
+          --add-data "assets;assets"
+          --add-data "core/wym_data.json;core"
+          --version-file version_info.txt
+          uiqt/app.py
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: MorningLauncher-exe
+          path: dist/MorningLauncher.exe
+          if-no-files-found: error
