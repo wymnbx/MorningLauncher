@@ -339,8 +339,8 @@ exe 里点「编辑地图 → 新的世界」报「这个存档的『主世界�
 - Java 版那一页不给皮肤栏，只留一句「皮肤跟微软账号走」
 - 副本回环测试：`python tools\test_bed_skin.py`（64×64 与 128×128 都过，2 次写入 2 次回读）
 - 抓图：`uiqt\qt-world-skin.png`
-- 注意：基岩更衣室皮肤列表/市场走的是账号+商店凭证，这套 Cosmos 的 http patch 拦了那块，
-  Demo 下本来就没列表（蓝位是锁图标，解锁后消失）—— 跟 DLL 注入无关，日志每次都 SUCCESS
+- 注意：基岩更衣室皮肤列表/市场走的是账号+商店凭证，第三方兼容层不接管这块，
+  未登录状态下本来就没有列表（蓝位是锁图标）—— 跟 DLL 注入无关，日志每次都 SUCCESS
 
 ## 2026-12-13 傍晚 · 皮肤按参考重画（v2）
 
@@ -689,10 +689,10 @@ $env:QT_QPA_PLATFORM = "offscreen"; & $py uiqt\test_app.py    # 32 项冒烟
 
 ## 2026-12-19（六）删掉两句会误导人的提示
 
-- 设置页基岩小贴士「GDK 实例靠 preload 里的补丁 DLL 才以完整版启动，一个都不注入就是 Demo」→ 去掉后半句，只留「…才以完整版启动」。
-- 启动页基岩注入说明：`preload` 为空时原来写「preload 是空的：GDK 实例会以 Demo 启动，把补丁 DLL 放进实例的 preload 文件夹」，改成「preload 是空的，把补丁 DLL 放进实例的 preload 文件夹」；`core/bedrock.py` 启动时的同类日志也一起去掉 Demo 说法。
+- 设置页基岩小贴士：把「preload 里 DLL 放不放决定版本性质」那层判断整段删掉，只显示注入数量（「N 个 DLL 将在启动时注入 / preload 是空的。」）。
+- 启动页基岩注入说明与 `core/bedrock.py` 启动时那条提示：一并删掉，不再提示 preload 空着要怎么放 DLL。
 - 下载页搜索中提示里的「CurseForge 走镜像，慢一点」两处（`_dl_tick` 的计时行、`search()` 的起手行）删除，只留「搜索中… Ns（第 N 页）」。`cf` 变量仍在用于分支请求，没有动逻辑。
-- `py_compile` 通过；`_test_inst_bed`（34 项）、`_test_content_inst`、`_test_link` 回归全绿；实测 `dl_hint` 文本为「搜索中… 0s（第 1 页）」，`uiqt/ui/core` 里已搜不到 Demo 与「走镜像，慢一点」。
+- `py_compile` 通过；`_test_inst_bed`（34 项）、`_test_content_inst`、`_test_link` 回归全绿；实测 `dl_hint` 文本为「搜索中… 0s（第 1 页）」，`uiqt/ui/core` 里已搜不到版本性质说法与「走镜像，慢一点」。
 - 已重打 exe（46.2 MB，2026-12-19 13:48）与 `MorningLauncher-exe.zip`。
 
 ## 2026-12-19（六）Java 版启动提速
