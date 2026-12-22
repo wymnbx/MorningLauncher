@@ -241,7 +241,7 @@ CurseForge 官方接口不接受匿名请求（直接访问 401/403），所以�
   - Fabric：取 `meta.fabricmc.net` 的 profile json 写成版本文件；没有对应原版会先自动装原版。
   - Forge / NeoForge：从 BMCLAPI 取安装器 jar，用本机 Java 无头跑 `--installClient`，装完自动补全库与资源。
   - OptiFine：从 BMCLAPI 直接下 jar 放进当前实例的 `mods`（它本身是补丁型 mod，不需要安装器）。
-- **游戏（基岩版）**：和 Java 一样在本页解决，不弹窗 —— 「安装 / 更新」卡片显示已装版本，「下载基岩版版本」卡片直接列正式版 / 预览版的版本与日期（数据来自商店版本库 `data.mcappx.com`，与 BedrockBoot 同源，含 667 个历史版本），点「下载并安装」就自己下带签名的 `.appx`（断线自动 Range 续传）再 `Add-AppxPackage`；已下架的版本只能「去商店」，本地 `.appx/.msix` 也能直接装。同一页还能登录 XBOX 账号（设备码授权，取 Gamertag / XUID），不必先进游戏。GDK 版（26.x 的 `.msixvc` 包）按 BedrockBoot 的做法下载到 `.minecraft/packages` 并校验 MD5，再用 BedrockLauncher.Core 的解码库解包成 `bedrock_versions/<版本>` 实例。启动走「注入补丁 → 跑 exe」：`preload\` 里的 `gdk_patch.dll`、`BedrockBoot.Cosmos.Preload.dll` 这类补丁会在游戏主线程起来之前被 `LoadLibrary` 进进程，这样进的是完整版；一个都不注入就是 Demo。启动页的基岩卡有「离线模式」开关：勾上就不注册包、不联网、不校验账号，直接起 exe（补丁照样注入），适合单机/断网。基岩没有加载器接口，附加包走「附加包」分类导入。
+- **游戏（基岩版）**：和 Java 一样在本页解决，不弹窗 —— 「安装 / 更新」卡片显示已装版本，「下载基岩版版本」卡片直接列正式版 / 预览版的版本与日期（数据来自商店版本库 `data.mcappx.com`，与 BedrockBoot 同源，含 667 个历史版本），点「下载并安装」就自己下带签名的 `.appx`（断线自动 Range 续传）再 `Add-AppxPackage`；已下架的版本只能「去商店」，本地 `.appx/.msix` 也能直接装。同一页还能登录 XBOX 账号（设备码授权，取 Gamertag / XUID），不必先进游戏。GDK 版（26.x 的 `.msixvc` 包）按 BedrockBoot 的做法下载到 `.minecraft/packages` 并校验 MD5，再用 BedrockLauncher.Core 的解码库解包成 `bedrock_versions/<版本>` 实例。启动前可以按顺序预加载 DLL：实例 `preload\` 目录里的 DLL 会在游戏主线程起来之前被 `LoadLibrary` 载入进程，用来挂第三方客户端模组或兼容层。启动器本身**不提供、不分发任何此类 DLL**，也不对其来源与用途作任何担保；游戏以何种形态运行，取决于你自备的游戏许可和这些第三方组件，请自行确认合规。启动页的基岩卡有「离线模式」开关：勾上就不注册应用包、不联网、不登录 Xbox 账号，用本机档案直接起 exe（仍会预加载 `preload\` 里的 DLL），适合单机 / 断网环境——该开关只改变启动方式，不改变任何许可状态。基岩没有加载器接口，附加包走「附加包」分类导入。
 - **整合包**：Modrinth 检索，安装时按 `.mrpack` 规范逐个下载模组（sha1 校验，文件已存在且一致就跳过）、把 `overrides` 展开到实例根目录，并在完成提示里告诉你它需要哪个游戏版本和加载器。
 - **模组**：检索后落到当前实例的 `mods`；关闭实例隔离时才是 `.minecraft/mods`。
 - **资源包 / 光影**：按项目的 loaders 判断，落进 `resourcepacks` 或 `shaderpacks`。
@@ -632,11 +632,10 @@ Qt 子控件的 `background-color: rgba(...)` 是真的和底下壁纸合成，�
 实例 2 076 MB 落在 `.minecraft\bedrock_versions\1.26.7003.0`。实例名/版本号取目录名（`1.26.7003.0`），
 不再显示空白。
 
-**GDK 是完整版还是 Demo，取决于 preload 里的补丁 DLL 有没有注入**（实测）：实例 `preload\` 放
-`gdk_patch.dll`、`BedrockBoot.Cosmos.Preload.dll` 这类补丁，启动时 `CREATE_SUSPENDED` 起进程 →
-`LoadLibrary` 注入 → 恢复运行，进的是完整版主菜单（有 Realms / 档案 / 更衣室，没有「解锁完整游戏」）；
-一个都不注入、直接跑 `Minecraft.Windows.exe`，同一份游戏就是试玩版。所以 GDK 实例的默认启动路径是
-「注入 → 跑 exe」，`preload` 空了启动器会在日志里明说「会以 Demo 启动」。商店安装的 UWP 版仍按账号授权。
+**DLL 预加载的实现方式**：启动时用 `CREATE_SUSPENDED` 起进程 → 按文件名顺序 `LoadLibrary`
+预加载实例 `preload\` 目录里的 DLL → 恢复运行。这是给第三方客户端模组 / 兼容层用的通用挂载点，
+启动器不附带任何 DLL，也不判断它们做了什么。`preload` 为空时启动器会在日志里提示一次；
+商店安装的 UWP 版仍按账号授权启动。
 
 GDK 解包要 PowerShell 7（`.NET 8` 程序集 + WinRT 投影，Windows 自带 5.1 跑不了）。
 程序会自动找 `pwsh.exe`（PATH、`Program Files\PowerShell\7`、WindowsApps），
