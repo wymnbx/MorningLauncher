@@ -369,9 +369,8 @@ exe 里点「编辑地图 → 新的世界」报「这个存档的『主世界�
    命令行装：`python tools\install_java_once.py`。
 2. **DLL 预加载** —— `实例\preload` 里丢 DLL，`CREATE_SUSPENDED` 起 exe → 逐个 `LoadLibrary` →
    `NtResumeProcess`，实测三个 DLL 都进去了（`Get-Process.Modules` 里看得到）。
-3. **GDK 完整版的关键结论** —— GDK 是完整版还是 Demo，取决于 `preload` 里的补丁 DLL 有没有注入。
-   注入 `gdk_patch.dll` + `BedrockBoot.Cosmos.Preload.dll` 后主菜单有 Realms / 档案 / 更衣室、
-   没有「解锁完整游戏」；不注入直接跑 exe 就是 Demo。启动器默认走「注入 → 跑 exe」，`preload` 空时日志会提醒。
+3. **GDK 预加载结论** —— GDK 实例默认走「预加载 → 跑 exe」：`preload` 里的 DLL 会在主线程起来前
+   被 `LoadLibrary` 挂进进程；`preload` 空时日志会提示一次，然后按原样起 exe。启动器不附带任何 DLL。
 4. **GDK 实例本体** —— `1.26.7003.0` 装好（2 076 MB），实例名取目录名，`bed_inst_dir()` 跟下拉一致。
 5. **PowerShell 7** —— 已从沙盒 runtime 换成系统真装的 7.7.1，GDK 解包不再依赖会话环境。
 6. **基岩 LevelDB 读写** —— `core\bdb.py` 纯 Python 解析（Snappy 解压 / SSTable / WAL），
@@ -414,7 +413,7 @@ $env:QT_QPA_PLATFORM = "offscreen"; & $py uiqt\test_app.py    # 32 项冒烟
 - `uiqt/`：唯一的界面代码（tk 版已删，别再从备份里拿回来覆盖）
 - 配置里的 `bg_image`、`glass_*`、`accent`：用户自己调好的外观
 - `.minecraft\bedrock_versions\1.26.7003.0`：真装好的实例，删了要重下 2 GB
-- 该实例的 `preload\gdk_patch.dll`、`BedrockBoot.Cosmos.Preload.dll`：**删了就变 Demo**
+- 该实例的 `preload\` 目录：第三方 DLL 的挂载点，删了就没有预加载
 
 ## 傍晚 · 皮肤第四版（128 原生重画）
 
