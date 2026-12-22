@@ -403,7 +403,7 @@ def launch_dir(path: str, log=None, force: bool = False,
                progress=None) -> tuple[bool, str]:
     """按实例目录启动：注册（如需）→ 查真实 PFN → 激活。
 
-    offline=True 时是「离线模式」：完全不碰 Xbox 账号，也不做任何在线校验，
+    offline=True 时是「离线启动」：不登录 Xbox 账号，也不走在线许可校验，
     直接用本机已有档案启动（GDK 版就是起 exe，UWP 版就是激活应用）。
     inject_dlls 给了就等游戏进程起来后后台注入这些 DLL（BedrockBoot 式 DLL 模组）。
     isolate=True/False 时先摆好存档目录：True=每个实例一套独立存档（版本隔离），
@@ -414,7 +414,7 @@ def launch_dir(path: str, log=None, force: bool = False,
     progress = progress or (lambda *_: None)
     progress(8, "正在检查实例目录…")
     if offline:
-        log("离线模式：不校验 Xbox 账号，直接用本机档案启动")
+        log("离线启动：不登录 Xbox 账号、不走在线许可校验，直接用本机档案启动（不改变游戏许可状态）")
     # 游戏自己按「存档目录所在卷」的剩余空间判断要不要弹「存储空间即将不足」，
     # 这里顺手把读数写进日志，出问题时一眼能看出是哪个卷吃紧。
     try:
@@ -445,11 +445,7 @@ def launch_dir(path: str, log=None, force: bool = False,
     progress(40, "正在准备启动方式（包身份 / 便携）…")
 
     if info["kind"] in ("exe", "gdk"):
-        log(f"{'离线模式 ' if offline else ''}以 GDK / 便携方式启动：{info['exe']}")
-        if info["kind"] == "gdk" and not dlls:
-            # 实测：GDK 包要 preload 里的补丁 DLL（gdk_patch / Cosmos Preload）才会
-            # 以完整版启动；什么都不注入就是试玩版。这里把话说明白，别让人以为是账号问题。
-            log("注意：preload 里没有补丁 DLL，把补丁放进 preload 再启动")
+        log(f"{'离线启动 ' if offline else ''}以 GDK / 便携方式启动：{info['exe']}")
         if dlls:
             progress(55, f"正在注入 DLL（{len(dlls)} 个）…")
             ok, msg = inject_mod.launch_preload(info["exe"], os.path.dirname(info["exe"]),
