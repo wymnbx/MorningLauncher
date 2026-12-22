@@ -2912,9 +2912,9 @@ class ML(QWidget):
         on = bool(self.bed_off.isChecked())
         self.cfg.set("bedrock_offline", on)
         self.bed_off_note.setText(
-            "离线模式：不注册包、不联网、不校验 Xbox 账号，直接跑 exe（"
-            "preload 里的dll照样注入。"
-            if on else "关掉后按正常流程注册包身份、校验 Xbox 账号，成就和联机都正常。")
+            "离线启动：不注册应用包、不联网、不登录 Xbox 账号、不走在线许可校验，直接运行"
+            "已安装的游戏（preload 里的 DLL 照样注入）。该方式只改变启动流程，不改变游戏许可状态。"
+            if on else "关掉后按正常流程注册包身份、登录并校验 Xbox 账号，成就和联机都正常。")
         self._update_bed_note()
 
     def _update_bed_note(self) -> None:
@@ -3160,7 +3160,7 @@ class ML(QWidget):
             label = os.path.basename(str(picked).rstrip("\\/")) if picked else "没选实例"
             self.play_sub.setText(f"基岩版 {label}")
             self.java_status.setText(
-                "离线模式：不校验账号" if bool(self.cfg.get("bedrock_offline")) else "启动时校验 Xbox 账号")
+                "离线启动：不登录、不走在线校验（不改许可状态）" if bool(self.cfg.get("bedrock_offline")) else "启动时登录并校验 Xbox 账号")
         else:
             self._sync_version_card()
 
@@ -6448,7 +6448,7 @@ class ML(QWidget):
         behave = self._sect(v, "启动行为", "")
         self.chk_hide = self._chk(behave.body, "启动成功后自动收起启动器", "hide_on_launch", False)
         self.chk_kill = self._chk(behave.body, "关闭启动器时结束游戏进程", "kill_on_close", False)
-        self.chk_offline = self._chk(behave.body, "基岩版默认离线模式（不弹 Xbox 登录）",
+        self.chk_offline = self._chk(behave.body, "基岩版默认离线启动（启动时不弹 Xbox 登录，不改许可状态）",
                                      "bedrock_offline", True)
         v.addStretch(1)
         return host
