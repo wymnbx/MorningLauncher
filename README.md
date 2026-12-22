@@ -1,6 +1,13 @@
 # ML · Morning Launcher
 
-> 一个窗口管 **Java 版 + 基岩版** 的 Minecraft 启动器，PCL 式界面。界面是 Qt（PySide6），逻辑层 `core/` 只用 Python 标准库；Windows 10/11 双击 `MorningLauncher.exe` 即用，不用装 Python。
+> [!IMPORTANT]
+> **非官方声明 / Disclaimer**
+>
+> **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
+>
+> 本项目是独立的第三方开源工具，与 Mojang Synergies AB、Microsoft Corporation 无任何隶属、赞助或背书关系。“Minecraft”是 Mojang Synergies AB 的商标，此处仅用于如实说明本工具的兼容对象。本项目不提供、不分发任何 Minecraft 游戏本体或官方素材；使用本工具仍需自备合法的游戏许可，并遵守 Minecraft 最终用户许可协议（EULA）与使用准则（Usage Guidelines）。
+
+> 一个窗口管 **Java 版 + 基岩版** 的第三方 Minecraft 启动器。界面是 Qt（PySide6），逻辑层 `core/` 只用 Python 标准库；Windows 10/11 双击 `MorningLauncher.exe` 即用，不用装 Python。
 
 - 左侧 88px 竖排图标导航（启动 / 实例 / 内容 / 下载 / 账号 / 设置 / 日志），选中项左侧一条高亮条；宽度、字号、贴左贴右都能长按改。
 - 顶部条：品牌 + 当前版本胶囊 + 刷新 / 目录诊断。
@@ -181,7 +188,7 @@ CurseForge 官方接口不接受匿名请求（直接访问 401/403），所以�
 
 > 截图为界面预览（示例数据）。基岩版在非 Windows 系统会自动隐藏/置灰，这是设计行为。
 
-布局参考 PCL（Plain Craft Launcher）：左侧窄图标栏、顶部品牌条、主界面「左边账号 + 大启动按钮，右边版本设置」，底部一条状态栏。默认浅色主题（可一键切深色），不自绘标题栏（保持系统窗口按钮，避免拖动/缩放异常）。
+布局：左侧窄图标栏、顶部品牌条、主界面「左边账号 + 大启动按钮，右边版本设置」，底部一条状态栏。默认浅色主题（可一键切深色），不自绘标题栏（保持系统窗口按钮，避免拖动/缩放异常）。
 
 ---
 
@@ -189,7 +196,7 @@ CurseForge 官方接口不接受匿名请求（直接访问 401/403），所以�
 
 **深色 / 浅色**两套配色，设置 → 外观顶上一键切（点一下就生效，不用重开）：
 
-- 深色：底 `#111318`，卡片微亮，文字近白（PCL 观感）
+- 深色：底 `#111318`，卡片微亮，文字近白
 - 浅色：底 `#f2f3f6`，卡片纯白，正文用深色，日志区仍是浅底深字
 - 两套的卡片/边框/次要按钮都由底色自动派生，不是写死的两套色值表；浅色下橙色主色会自动把按钮文字压成深色，避免白字压橙底看不清
 - **默认是浅色**（新配置直接以浅色启动）；配置里 `theme_mode` 写 `dark` 才用深色
@@ -215,7 +222,7 @@ CurseForge 官方接口不接受匿名请求（直接访问 401/403），所以�
 
 ## 功能
 
-**界面（PCL 式布局）**
+**界面（布局）**
 
 - 左侧 88px 竖排图标导航（启动 / 实例 / 内容 / 下载 / 账号 / 设置 / 日志），选中项左侧一条高亮条；宽度、字号、贴左贴右都能长按改。
 - 顶部条：品牌 + 当前版本胶囊 + 刷新 / 目录诊断。
@@ -356,7 +363,7 @@ python uiqt\app.py
 
 ```
 .minecraft/            启动器自己的游戏根目录（默认从这里启动）
-├─ java_versions/      Java 版实例，一个版本一个目录（PCL2 式隔离）
+├─ java_versions/      Java 版实例，一个版本一个目录（隔离）
 ├─ bedrock_versions/   基岩版实例，一个目录一个解包实例（BedrockBoot 式：UWP 注册启动，GDK 直接跑 exe）
 ├─ packages/           下载下来的安装包（appx / msixvc），装完可以手动删
 ├─ assets/ libraries/  原版资源与库
