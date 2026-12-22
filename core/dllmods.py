@@ -115,7 +115,7 @@ def list_mods(instance: str) -> list[dict]:
 
 
 def _inject_order(m: dict) -> tuple:
-    """注入顺序：前置框架（Cosmos / preload / loader）必须先于补丁本体加载。"""
+    """注入顺序：前置框架（loader / preload 等）必须先于模组本体加载。"""
     name = (m.get("name") or "").lower()
     front = 0 if ("preload" in name or "cosmos" in name or "loader" in name) else 1
     return (front, name)
