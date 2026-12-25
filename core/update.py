@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 REPO = "wymnbx/MorningLauncher"
 REPO_URL = f"https://github.com/{REPO}"
 UA = f"MorningLauncher/{APP_VERSION} (update-check)"

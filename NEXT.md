@@ -3,6 +3,35 @@
 > 2026-12-13 中午更新。代码全部落盘在 `H:\mc\MCBEJA\MorningLauncher`，
 > `uiqt\app.py` / `core\bedrock.py` 编译通过，冒烟测试 32 项全过。
 
+## 2026-12-25 · v1.0.1：地图编辑器能直接改正在跑的世界
+
+**改动**：
+
+- 地图编辑器换成**原版贴图**：新增 `core/textures.py`，从游戏 jar 的
+  `assets/minecraft/textures/block/*.png` 抽图（26.4 的 jar 里有 1322 张）。新版草、树叶、
+  水、红石线这些是灰阶图，靠 `MapView._tint()` 按生物群系/方块乘色（草 124,189,89、水
+  63,118,228、红石线 200,34,34），红石线这才显示成红色细条而不是一整块纯色。
+- **普通模式 / 俯视模式**：画布右上角互斥小框。普通模式只看当前 Y 层，空格子会把下面最近的
+  一块压暗透出来；俯视模式从天上往下看，画笔/吸管作用于那一列最上面一块，选区与填充作用于
+  整根柱子。底图有帧缓存（平移 3 ms、缩放 16 ms 一帧）。
+- **吸管**：候选表扩充 + 找不到时兜底，不再「吸什么都是石头」；方块名加中文
+  （`_CN_WORDS` + `block_cn` 贪心拼词）。
+- **Java 版刷档（新）**：自制 Fabric 模组 `ml_liveedit`（`F:\MOD\JavaLiveEdit`）。进了世界在
+  `127.0.0.1:25588` 只收本机连接，编辑器点「应用到游戏」→ `core/liveedit.py` 按 y 从低到高
+  发 `BATCH n` + `SET x y z minecraft:xxx`，模组每 tick 最多写 6000 格（`setBlock(...,3)`）。
+  **不用退世界、不用保存、不用重进**，退出世界时游戏自己存盘。游戏里 `/mllive status` 看计数。
+  依赖 Fabric API，jar 放 `.minecraft\java_versions\fabric-loader-0.20.1-26.4\mods\`。
+- **基岩版刷档**：`core/mcfunc.py` 生成 `behavior_packs/ml_bridge` 与
+  `functions/ml/applyN.mcfunction`，`core/winkey.py` 抢前台 + 摘输入法后敲 `/reload` 与
+  `/function ml/applyN`（失败会降级成提示手动执行）。
+- 底栏版本号不再硬编码（之前写死 `v1.4.0`），统一读 `core/update.py` 的 `APP_VERSION`。
+- `version_info.txt`：1.0.0.0 → 1.0.1.0。
+- 自检：`tools/_test_liveedit.py` 8 项、`_test_mcfunc.py` 21 项、`_test_apply.py` 12 项、
+  `_test_mapedit_ui.py` 103 项，全过。
+- 已重新打包：`MorningLauncher.exe`（50,505,897 B / MD5 `6F014D48D6BE324AD01C57F69434282D`）。
+
+**注意**：Java 版实时刷档需要 26.4 + Fabric + 本模组，且必须**已经进入世界**（主菜单时端口不开）。
+
 ## 2026-12-21 · 图标换成太阳
 
 - `assets/icon.png`（1024×1024，四角透明）与 `assets/icon.ico`（16–256 多尺寸）重新生成为
@@ -339,8 +368,8 @@ exe 里点「编辑地图 → 新的世界」报「这个存档的『主世界�
 - Java 版那一页不给皮肤栏，只留一句「皮肤跟微软账号走」
 - 副本回环测试：`python tools\test_bed_skin.py`（64×64 与 128×128 都过，2 次写入 2 次回读）
 - 抓图：`uiqt\qt-world-skin.png`
-- 注意：基岩更衣室皮肤列表/市场走的是账号+商店凭证，第三方兼容层不接管这块，
-  未登录状态下本来就没有列表（蓝位是锁图标）—— 跟 DLL 注入无关，日志每次都 SUCCESS
+- 注意：基岩更衣室皮肤列表/市场走的是账号+商店凭证，这套 Cosmos 的 http patch 拦了那块，
+  Demo 下本来就没列表（蓝位是锁图标，解锁后消失）—— 跟 DLL 注入无关，日志每次都 SUCCESS
 
 ## 2026-12-13 傍晚 · 皮肤按参考重画（v2）
 
@@ -369,8 +398,9 @@ exe 里点「编辑地图 → 新的世界」报「这个存档的『主世界�
    命令行装：`python tools\install_java_once.py`。
 2. **DLL 预加载** —— `实例\preload` 里丢 DLL，`CREATE_SUSPENDED` 起 exe → 逐个 `LoadLibrary` →
    `NtResumeProcess`，实测三个 DLL 都进去了（`Get-Process.Modules` 里看得到）。
-3. **GDK 预加载结论** —— GDK 实例默认走「预加载 → 跑 exe」：`preload` 里的 DLL 会在主线程起来前
-   被 `LoadLibrary` 挂进进程；`preload` 空时日志会提示一次，然后按原样起 exe。启动器不附带任何 DLL。
+3. **GDK 完整版的关键结论** —— GDK 是完整版还是 Demo，取决于 `preload` 里的补丁 DLL 有没有注入。
+   注入 `gdk_patch.dll` + `BedrockBoot.Cosmos.Preload.dll` 后主菜单有 Realms / 档案 / 更衣室、
+   没有「解锁完整游戏」；不注入直接跑 exe 就是 Demo。启动器默认走「注入 → 跑 exe」，`preload` 空时日志会提醒。
 4. **GDK 实例本体** —— `1.26.7003.0` 装好（2 076 MB），实例名取目录名，`bed_inst_dir()` 跟下拉一致。
 5. **PowerShell 7** —— 已从沙盒 runtime 换成系统真装的 7.7.1，GDK 解包不再依赖会话环境。
 6. **基岩 LevelDB 读写** —— `core\bdb.py` 纯 Python 解析（Snappy 解压 / SSTable / WAL），
@@ -413,7 +443,7 @@ $env:QT_QPA_PLATFORM = "offscreen"; & $py uiqt\test_app.py    # 32 项冒烟
 - `uiqt/`：唯一的界面代码（tk 版已删，别再从备份里拿回来覆盖）
 - 配置里的 `bg_image`、`glass_*`、`accent`：用户自己调好的外观
 - `.minecraft\bedrock_versions\1.26.7003.0`：真装好的实例，删了要重下 2 GB
-- 该实例的 `preload\` 目录：第三方 DLL 的挂载点，删了就没有预加载
+- 该实例的 `preload\gdk_patch.dll`、`BedrockBoot.Cosmos.Preload.dll`：**删了就变 Demo**
 
 ## 傍晚 · 皮肤第四版（128 原生重画）
 
@@ -689,10 +719,10 @@ $env:QT_QPA_PLATFORM = "offscreen"; & $py uiqt\test_app.py    # 32 项冒烟
 
 ## 2026-12-19（六）删掉两句会误导人的提示
 
-- 设置页基岩小贴士：把「preload 里 DLL 放不放决定版本性质」那层判断整段删掉，只显示注入数量（「N 个 DLL 将在启动时注入 / preload 是空的。」）。
-- 启动页基岩注入说明与 `core/bedrock.py` 启动时那条提示：一并删掉，不再提示 preload 空着要怎么放 DLL。
+- 设置页基岩小贴士「GDK 实例靠 preload 里的补丁 DLL 才以完整版启动，一个都不注入就是 Demo」→ 去掉后半句，只留「…才以完整版启动」。
+- 启动页基岩注入说明：`preload` 为空时原来写「preload 是空的：GDK 实例会以 Demo 启动，把补丁 DLL 放进实例的 preload 文件夹」，改成「preload 是空的，把补丁 DLL 放进实例的 preload 文件夹」；`core/bedrock.py` 启动时的同类日志也一起去掉 Demo 说法。
 - 下载页搜索中提示里的「CurseForge 走镜像，慢一点」两处（`_dl_tick` 的计时行、`search()` 的起手行）删除，只留「搜索中… Ns（第 N 页）」。`cf` 变量仍在用于分支请求，没有动逻辑。
-- `py_compile` 通过；`_test_inst_bed`（34 项）、`_test_content_inst`、`_test_link` 回归全绿；实测 `dl_hint` 文本为「搜索中… 0s（第 1 页）」，`uiqt/ui/core` 里已搜不到版本性质说法与「走镜像，慢一点」。
+- `py_compile` 通过；`_test_inst_bed`（34 项）、`_test_content_inst`、`_test_link` 回归全绿；实测 `dl_hint` 文本为「搜索中… 0s（第 1 页）」，`uiqt/ui/core` 里已搜不到 Demo 与「走镜像，慢一点」。
 - 已重打 exe（46.2 MB，2026-12-19 13:48）与 `MorningLauncher-exe.zip`。
 
 ## 2026-12-19（六）Java 版启动提速

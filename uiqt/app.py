@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -22,10 +23,10 @@ if PROJ not in sys.path:
 
 import PySide6
 from PySide6.QtCore import (QEasingCurve, QEvent, QObject, QParallelAnimationGroup,
-                            QPoint, QPointF, QPropertyAnimation, QRect, Qt, QTimer,
+                            QPoint, QPointF, QPropertyAnimation, QRect, QRectF, QSize, Qt, QTimer,
                             Signal, qVersion)
-from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QPainter, QPen, QPixmap,
-                           QRadialGradient)
+from PySide6.QtGui import (QColor, QFont, QIcon, QImage, QPainter, QPainterPath, QPen,
+                           QPixmap, QPolygonF, QRadialGradient)
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, QCompleter, QDialog,
                                QFileDialog,
                                QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout,
@@ -49,21 +50,22 @@ LIGHT = dict(
     base="#dfe5ee", page="#ffffff", tone_page="#ffffff", tone_card="#f8fbfe",
     tone_nav="#c9d4e3", tone_inner="#eff4fa", tone_widget="#ffffff",
     text="#090c11", dim="#333c4b", faint="#6b7484",
-    edge="rgba(15,20,30,0.14)", inner_edge="rgba(20,30,50,0.10)",
-    accent="#f0902e", accent_fg="#ffffff", shadow=0.26, wall=0,
+    edge="rgba(15,20,30,0.16)", inner_edge="rgba(20,30,50,0.11)",
+    accent="#f0902e", accent_fg="#ffffff", shadow=0.26, wall=14,
 )
 DARK = dict(
     base="#05070a", page="#0a0d11", tone_page="#161b23", tone_card="#1a2028",
     tone_nav="#1f252e", tone_inner="#232b36", tone_widget="#2c3440",
     text="#ffffff", dim="#c9d2e0", faint="#939cab",
-    edge="rgba(255,255,255,0.14)", inner_edge="rgba(255,255,255,0.11)",
-    accent="#ffa64d", accent_fg="#160e05", shadow=0.85, wall=20,
+    edge="rgba(255,255,255,0.16)", inner_edge="rgba(255,255,255,0.12)",
+    accent="#ffa64d", accent_fg="#160e05", shadow=0.85, wall=24,
 )
 
 # 半透明档：壁纸越透出来的百分比越高；内层永远比外层实，字才读得清
-BASE_ALPHA = {"page": 0.74, "card": 0.80, "nav": 0.90, "inner": 0.96}
-BASE_GAIN = {"page": 0.10, "card": 0.10, "nav": 0.06, "inner": 0.03}
-FULL_A = {"page": 0.44, "card": 0.54, "nav": 0.64, "inner": 0.86}
+BASE_ALPHA = {"page": 0.42, "card": 0.70, "nav": 0.82, "inner": 0.87}
+BASE_GAIN = {"page": 0.52, "card": 0.26, "nav": 0.16, "inner": 0.12}
+# 「玻璃全透」档：整窗一层玻璃，page 就是窗口那一块，壁纸从这里透进来
+FULL_A = {"page": 0.56, "card": 0.80, "nav": 0.90, "inner": 0.95}
 
 KINDS = [("mod", "模组"), ("modpack", "整合包"), ("resourcepack", "资源包"),
          ("shader", "光影"), ("world", "地图 / 附加包")]
@@ -73,11 +75,14 @@ DL_PAGE = 24
 GD_PAGE = 30
 
 SLIDER_CSS = """
-QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: rgba(128,138,155,0.55); }
-QSlider::sub-page:horizontal { height: 4px; border-radius: 2px; background: %ACCENT%; }
-QSlider::handle:horizontal { width: 14px; height: 14px; margin: -6px 0; border-radius: 7px;
-                            background: %ACCENT%; border: 1px solid rgba(0,0,0,0.12); }
-QSlider::handle:horizontal:hover { background: %ACCENT2%; }
+QSlider { min-height: 22px; }
+QSlider::groove:horizontal { height: 6px; border-radius: 3px; background: rgba(128,138,155,0.28); }
+QSlider::sub-page:horizontal { height: 6px; border-radius: 3px; background: %ACCENT%; }
+QSlider::add-page:horizontal { height: 6px; border-radius: 3px; background: rgba(128,138,155,0.28); }
+QSlider::handle:horizontal { width: 16px; height: 16px; margin: -6px 0; border-radius: 8px;
+                            background: #ffffff; border: 3px solid %ACCENT%; }
+QSlider::handle:horizontal:hover { border: 3px solid %ACCENT2%; background: %ACCENT2%; }
+QSlider::handle:horizontal:pressed { background: %ACCENT%; }
 """
 
 
@@ -85,6 +90,16 @@ def rgba(hex_color, alpha: float) -> str:
     c = hex_color if isinstance(hex_color, QColor) else QColor(hex_color)
     return (f"rgba({c.red()},{c.green()},{c.blue()},"
             f"{int(round(max(0.0, min(1.0, alpha)) * 255))})")
+
+
+def shade(hex_color: str, k: float) -> str:
+    """k>0 往白里提亮，k<0 往黑里压暗（0.1 ≈ 一成），给 hover / pressed 用。"""
+    c = QColor(hex_color)
+    if k >= 0:
+        r, g, b = (v + (255 - v) * k for v in (c.red(), c.green(), c.blue()))
+    else:
+        r, g, b = (v * (1.0 + k) for v in (c.red(), c.green(), c.blue()))
+    return QColor(int(r), int(g), int(b)).name()
 
 
 class Bus(QObject):
@@ -149,17 +164,29 @@ class DropHint(QWidget):
 
 
 class Backdrop(QWidget):
+    """整窗底板：壁纸 + 压暗 + 一层玻璃 + 圆角裁切，窗外四角是透明的。"""
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pm = QPixmap()
         self._dim = 45
         self._flat = QColor("#f2f5f9")
+        self._r = 0
+        self._glass = QColor(255, 255, 255, 130)
+        self._edge = QColor(0, 0, 0, 34)
 
     def setup(self, path: str, dim: int, flat: str) -> None:
         self._pm = QPixmap(path) if path and os.path.isfile(path) else QPixmap()
         self._dim = max(0, min(90, int(dim)))
         self._flat = QColor(flat)
         self._cache_size = None
+        self.update()
+
+    def set_frame(self, radius: int, glass: QColor, edge: QColor) -> None:
+        """窗口圆角半径 + 整窗玻璃色（含 alpha）+ 描边色。"""
+        self._r = max(0, int(radius))
+        self._glass = QColor(glass)
+        self._edge = QColor(edge)
         self.update()
 
     def image(self) -> QImage | None:
@@ -176,12 +203,27 @@ class Backdrop(QWidget):
 
     def paintEvent(self, ev) -> None:  # noqa: N802
         p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = self._r
+        box = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        path = QPainterPath()
+        path.addRoundedRect(box, r, r)
+        p.setClipPath(path)
         p.fillRect(self.rect(), self._flat)
         img = self.image()
         if img is not None:
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             p.drawImage(0, 0, img)
             p.fillRect(self.rect(), QColor(0, 0, 0, int(self._dim / 100 * 255)))
+        # 壁纸透多少全看这一层：整窗共用一块玻璃，页和标题栏才是一体的
+        p.fillRect(self.rect(), self._glass)
+        if r:
+            p.setClipping(False)
+            pen = QPen(self._edge)
+            pen.setWidth(1)
+            p.setPen(pen)
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(box, r, r)
 
 
 def square_pix(path: str, size: int) -> QPixmap | None:
@@ -223,6 +265,10 @@ class Card(QFrame):
 
     def restyle(self) -> None:
         win = self.win
+        # 有些面板不再是「一块板」，而是直接坐在整窗玻璃上（页、标题栏、底栏）
+        if self.tier in ("clear", "page"):
+            self.setStyleSheet("QFrame#glassCard { background: transparent; border: none; }")
+            return
         r = win.radius if self._radius is None else win.radius_for(self._radius)
         a = win.tier_alpha(self.tier)
         tone = win.pal.get(f"tone_{self.tier}") or win.pal["tone_page"]
@@ -273,11 +319,13 @@ class Btn(QPushButton):
         if not getattr(self, "_themed", True):
             return
         pal, a, r = self.win.pal, self.win.alpha, self.win.radius
+        acc = pal["accent"]
         if self.style_kind == "accent":
             self.setStyleSheet(
-                f"QPushButton {{ background: {pal['accent']}; color: {pal['accent_fg']};"
+                f"QPushButton {{ background: {acc}; color: {pal['accent_fg']};"
                 f" border: none; border-radius: {max(2, r - 4)}px; font-weight: bold; }}"
-                f"QPushButton:hover {{ background: {pal['accent']}; }}"
+                f"QPushButton:hover {{ background: {shade(acc, 0.10)}; }}"
+                f"QPushButton:pressed {{ background: {shade(acc, -0.12)}; }}"
                 f"QPushButton:disabled {{ background: rgba(128,138,155,0.35);"
                 f" color: {pal['faint']}; }}")
         elif self.style_kind == "soft":
@@ -285,41 +333,127 @@ class Btn(QPushButton):
                 f"QPushButton {{ background: {rgba(pal['tone_widget'], min(1.0, a + 0.22))};"
                 f" color: {pal['text']}; border: 1px solid {pal['inner_edge']};"
                 f" border-radius: {max(2, r - 8)}px; padding: 4px 12px; }}"
-                f"QPushButton:hover {{ background: {rgba(pal['tone_widget'], min(1.0, a + 0.40))}; }}")
+                f"QPushButton:hover {{ background: {rgba(pal['tone_widget'], 1.0)};"
+                f" border: 1px solid {rgba(acc, 0.55)}; }}"
+                f"QPushButton:pressed {{ background: {rgba(acc, 0.18)}; }}")
         else:
             self.setStyleSheet(
                 f"QPushButton {{ background: transparent; color: {pal['dim']};"
                 f" border: 1px solid {pal['inner_edge']};"
                 f" border-radius: {max(2, r - 8)}px; padding: 4px 12px; }}"
                 f"QPushButton:hover {{ background: {rgba(pal['tone_widget'], min(1.0, a + 0.14))};"
-                f" color: {pal['text']}; }}")
+                f" color: {pal['text']}; border: 1px solid {rgba(acc, 0.45)}; }}"
+                f"QPushButton:pressed {{ background: {rgba(acc, 0.16)}; }}")
+
+
+def nav_glyph(kind: str, color: str, size: int = 44) -> QPixmap:
+    """侧栏图标：自己在 24×24 的坐标里画线稿，单色（跟着主题变），不用 emoji 的彩色图。"""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    k = size / 24.0
+    p.scale(k, k)
+    pen = QPen(QColor(color))
+    pen.setWidthF(1.9)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    if kind == "play":                       # 火箭换成一个实心三角：干净、单色
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(QPolygonF([QPointF(9, 5.5), QPointF(19, 12), QPointF(9, 18.5)]))
+    elif kind == "box":                      # 实例：一个立方体
+        p.drawRect(5, 9, 9.5, 9)
+        p.drawPolyline([QPointF(5, 9), QPointF(9.5, 5), QPointF(19, 5), QPointF(14.5, 9)])
+        p.drawPolyline([QPointF(14.5, 9), QPointF(19, 5), QPointF(19, 14), QPointF(14.5, 18)])
+    elif kind == "grid":                     # 内容：四宫格
+        for x in (4.5, 13):
+            for y in (4.5, 13):
+                p.drawRect(x, y, 6.5, 6.5)
+    elif kind == "download":                 # 下载：箭头落进托盘
+        p.drawLine(QPointF(12, 4), QPointF(12, 13.5))
+        p.drawPolyline([QPointF(7.5, 9.5), QPointF(12, 14.5), QPointF(16.5, 9.5)])
+        p.drawPolyline([QPointF(5, 17), QPointF(5, 19.5), QPointF(19, 19.5), QPointF(19, 17)])
+    elif kind == "user":                     # 账号：头 + 肩
+        p.drawEllipse(QPointF(12, 8.5), 3.6, 3.6)
+        p.drawPolyline([QPointF(4.8, 19.5), QPointF(4.8, 17.5),
+                        QPointF(8.5, 14.6), QPointF(15.5, 14.6),
+                        QPointF(19.2, 17.5), QPointF(19.2, 19.5)])
+    elif kind == "gear":                     # 设置：小圆 + 八根齿
+        p.drawEllipse(QPointF(12, 12), 3.1, 3.1)
+        p.drawEllipse(QPointF(12, 12), 7.0, 7.0)
+        for i in range(8):
+            a = i * math.pi / 4
+            p.drawLine(QPointF(12 + math.cos(a) * 7.0, 12 + math.sin(a) * 7.0),
+                       QPointF(12 + math.cos(a) * 9.4, 12 + math.sin(a) * 9.4))
+    elif kind == "globe":                    # 联机：球 + 经线 + 纬线
+        p.drawEllipse(QPointF(12, 12), 8, 8)
+        p.drawEllipse(QPointF(12, 12), 3.6, 8)
+        p.drawLine(QPointF(4.2, 12), QPointF(19.8, 12))
+    elif kind == "sparkle":                  # 额外功能：四角星
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(QPolygonF([QPointF(12, 3), QPointF(14.2, 9.8), QPointF(21, 12),
+                                 QPointF(14.2, 14.2), QPointF(12, 21), QPointF(9.8, 14.2),
+                                 QPointF(3, 12), QPointF(9.8, 9.8)]))
+    elif kind == "list":                     # 日志：三行
+        p.drawLine(QPointF(5, 7), QPointF(19, 7))
+        p.drawLine(QPointF(5, 12), QPointF(19, 12))
+        p.drawLine(QPointF(5, 17), QPointF(14, 17))
+    p.end()
+    return pm
 
 
 class NavBtn(QPushButton):
-    def __init__(self, win: "ML", text: str, parent=None):
-        super().__init__(text, parent)
+    """侧栏按钮：上面一个卡通图标，下面一行字。"""
+
+    def __init__(self, win: "ML", text: str, icon: str = "", parent=None):
+        super().__init__("", parent)
         self.win = win
-        self.setFont(QFont("Microsoft YaHei UI", 10))
+        self.kind = icon
         self.setCursor(Qt.PointingHandCursor)
         self.setCheckable(True)
-        self.setFixedWidth(66)
-        self.setMinimumHeight(46)
+        self.size_px = 40
+        self.setFixedSize(self.size_px, self.size_px)
+        self.setToolTip(text)          # 圆形按钮放不下四个字，名字放悬停提示里
+        self.setIconSize(QSize(self.size_px - 14, self.size_px - 14))
+        self.toggled.connect(self._sync_fg)
+
+    def _icons(self) -> None:
+        pal = self.win.pal
+        # State.On = 选中（橙底白线），State.Off = 平时（深色线）：勾选状态一变，Qt 自动换图
+        ic = QIcon()
+        for state, color in ((QIcon.State.Off, pal["text"]),
+                             (QIcon.State.On, pal["accent_fg"])):
+            ic.addPixmap(nav_glyph(self.kind, color, self.size_px), QIcon.Normal, state)
+        self.setIcon(ic)
+
+    def _sync_fg(self, *_a) -> None:
+        self._icons()
 
     def restyle(self) -> None:
-        pal, r = self.win.pal, self.win.radius
+        pal = self.win.pal
+        acc = pal["accent"]
+        half = self.size_px // 2          # 圆角取一半边长 = 正圆
         base = rgba(pal["tone_nav"], 0.9 if self.win.pal is LIGHT else 0.72)
         self.setStyleSheet(
-            f"QPushButton {{ background: {base}; color: {pal['text']};"
+            f"QPushButton {{ background: {base};"
             f" border: 1px solid {pal['inner_edge']};"
-            f" border-radius: {max(2, r - 6)}px; padding: 8px 0; }}"
-            f"QPushButton:hover {{ background: {rgba(pal['tone_nav'], 1.0)}; }}"
-            f"QPushButton:checked {{ background: {pal['accent']}; color: {pal['accent_fg']};"
-            f" border: 1px solid transparent; font-weight: bold; }}")
+            f" border-radius: {half}px; padding: 0; }}"
+            f"QPushButton:hover {{ background: {rgba(pal['tone_nav'], 1.0)};"
+            f" border: 1px solid {rgba(acc, 0.55)}; }}"
+            f"QPushButton:checked {{ background: {acc};"
+            f" border: 1px solid {shade(acc, -0.14)}; }}")
+        self._sync_fg()
 
 
-NAV = [("启动", "launch"), ("实例", "instances"), ("内容", "content"),
-       ("下载", "download"), ("账号", "account"), ("设置", "settings"),
-       ("联机", "link"), ("额外功能", "extras"), ("日志", "log")]
+NAV = [("启动", "launch", "play"), ("实例", "instances", "box"),
+       ("内容", "content", "grid"), ("下载", "download", "download"),
+       ("账号", "account", "user"), ("设置", "settings", "gear"),
+       ("联机", "link", "globe"), ("额外功能", "extras", "sparkle"),
+       ("日志", "log", "list")]
 CONTENT_NAV = 2
 LINK_NAV = 6
 EXTRAS_NAV = 7
@@ -1975,6 +2109,40 @@ class RecyclePage(QWidget):
             self._fill()
         except Exception as e:  # noqa: BLE001
             self.win.status.setText(f"清空失败：{e}")
+class HeadBar(Card):
+    """没有系统标题栏了，按住这条顶栏拖动窗口，双击最大化 / 还原。"""
+
+    def __init__(self, win: "ML"):
+        super().__init__(win, tier="clear")
+        self.win = win
+        self._drag: QPoint | None = None
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        if ev.button() == Qt.LeftButton and not self.win.isMaximized():
+            self._drag = ev.globalPosition().toPoint() - self.win.frameGeometry().topLeft()
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        if self._drag is not None and ev.buttons() & Qt.LeftButton:
+            self.win.move(ev.globalPosition().toPoint() - self._drag)
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
+        self._drag = None
+        super().mouseReleaseEvent(ev)
+
+    def mouseDoubleClickEvent(self, ev) -> None:  # noqa: N802
+        if ev.button() == Qt.LeftButton:
+            self.win.toggle_max()
+            ev.accept()
+            return
+        super().mouseDoubleClickEvent(ev)
+
+
 class ML(QWidget):
     ROLES_D = dict(text="#101419", dim="#3d4552", faint="#6d7583", accent="#b25c00")
     ROLES_L = dict(text="#f5f7fb", dim="#ccd2db", faint="#9aa2b0", accent="#ffc078")
@@ -1988,7 +2156,7 @@ class ML(QWidget):
         self.pal["accent_fg"] = self._fg_for(self.pal["accent"])
         self.alpha = self._alpha_from_cfg()
         raw_r = cfg.get("glass_radius")
-        self.radius = 14 if raw_r is None else max(0, int(raw_r))
+        self.radius = 18 if raw_r is None else max(0, int(raw_r))
         # 转场动效：开关 + 时长（设置页可改，默认开、190ms）
         ANIM["on"] = bool(cfg.get("ui_anim", True))
         try:
@@ -2034,17 +2202,26 @@ class ML(QWidget):
         if icon:
             self.setWindowIcon(QIcon(icon))
         self.setWindowTitle(f"Morning Launcher v{appupdate.APP_VERSION} · Qt")
+        # 不要系统标题栏：自绘圆角 + 顶栏自己的最小化 / 最大化 / 关闭
+        self.setWindowFlags(Qt.Window | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setMinimumSize(1000, 680)
         self.resize(1200, 820)
+        self._wbtns: list[QPushButton] = []
+        self._edges: str = ""            # 正在拖哪条边（tl / t / tr …）
+        self._edge_from: QPoint | None = None
+        self._edge_geo: QRect | None = None
         self.bd = Backdrop(self)
         self.bd.setGeometry(self.rect())
 
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 10)
-        outer.setSpacing(8)
-        outer.addWidget(self._build_head())
-        outer.addLayout(self._build_body(), 1)
-        outer.addWidget(self._build_foot())
+        self._outer = QVBoxLayout(self)
+        self._outer.setContentsMargins(10, 10, 10, 10)
+        self._outer.setSpacing(8)
+        self._outer.addWidget(self._build_head())
+        self.head_bar = self._outer.itemAt(0).widget()
+        self._outer.addLayout(self._build_body(), 1)
+        self._outer.addWidget(self._build_foot())
+        self.setMouseTracking(True)      # 无边框窗口：靠鼠标移动自己报边缘光标
 
         self.apply_all()
         self._load_wallpaper()
@@ -2157,7 +2334,7 @@ class ML(QWidget):
     def apply_all(self) -> None:
         self.alpha = self._alpha_from_cfg()
         raw_r = self.cfg.get("glass_radius")
-        self.radius = 14 if raw_r is None else max(0, int(raw_r))
+        self.radius = 18 if raw_r is None else max(0, int(raw_r))
         want = self._norm_hex(str(self.cfg.get("accent") or ""))
         if want and want != self.pal["accent"]:
             self.pal["accent"] = want
@@ -2174,7 +2351,7 @@ class ML(QWidget):
                " border-radius: 4px; min-width: 28px; }"
                "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
                "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }")
-        self.base_stylesheet(bar)
+        self.setStyleSheet(self.base_stylesheet(bar))
         # 列表里可能还挂着已经被 Qt 删掉的控件（销毁信号没跑到时），逐个兜住
         for c in list(self.cards):
             try:
@@ -2190,6 +2367,12 @@ class ML(QWidget):
                     self.btns.remove(b)
         for n in self.navs:
             n.restyle()
+        btn_play = getattr(self, "btn_play", None)
+        if btn_play is not None:
+            try:
+                btn_play.setIcon(QIcon(nav_glyph("play", pal["accent_fg"], 32)))
+            except RuntimeError:
+                pass
         self.style_widgets(self)
         if getattr(self, "log_view", None) is not None:
             self.log_view.setStyleSheet(
@@ -2205,6 +2388,7 @@ class ML(QWidget):
         paper = getattr(self, "paper_page", None)
         if paper is not None:
             paper.apply_theme()          # 基岩版联机页（PaperConnect）同理
+        self._sync_frame()               # 整窗玻璃 / 圆角 / 窗口按钮跟着主题走
 
     def base_stylesheet(self, bar: str = "") -> str:
         pal = self.pal
@@ -2245,6 +2429,10 @@ class ML(QWidget):
                 f" color: {pal['text']}; border: 1px solid {pal['edge']};"
                 f" border-radius: {max(2, self.radius - 8)}px; padding: 6px 8px;"
                 " font-family: Consolas, 微软雅黑; font-size: 10pt; }")
+        # 滑块以前全靠系统默认，浅色主题下是一条蓝的，跟橙色主题不搭
+        sl = SLIDER_CSS.replace("%ACCENT%", pal["accent"]).replace("%ACCENT2%", shade(pal["accent"], 0.12))
+        for s in root.findChildren(QSlider):
+            s.setStyleSheet(sl)
 
     def _auto_text(self) -> None:
         img = self.bd.image()
@@ -2285,10 +2473,10 @@ class ML(QWidget):
         return lb
 
     def _build_head(self) -> Card:
-        card = Card(self)
-        card.setFixedHeight(74)
+        card = HeadBar(self)
+        card.setFixedHeight(64)
         h = QHBoxLayout(card)
-        h.setContentsMargins(12, 8, 14, 8)
+        h.setContentsMargins(4, 4, 0, 4)
         logo = Card(self, 12, tier="inner")
         logo.setFixedSize(50, 50)
         lt = QVBoxLayout(logo)
@@ -2357,7 +2545,53 @@ class ML(QWidget):
         tv.addWidget(self.task_bar)
         self.task_box.setVisible(False)
         h.addWidget(self.task_box, 0)
+        h.addSpacing(14)
+        h.addWidget(self._win_btns())
         return card
+
+    def _win_btns(self) -> QWidget:
+        """顶栏最右边的三个圆钮：最小化 / 最大化 / 关闭。"""
+        box = QWidget(self)
+        box.setStyleSheet("background: transparent;")
+        h = QHBoxLayout(box)
+        h.setContentsMargins(0, 0, 6, 0)
+        h.setSpacing(4)
+        self.btn_min = self._win_btn("–", "最小化", self.showMinimized)
+        self.btn_max = self._win_btn("□", "最大化", self.toggle_max)
+        self.btn_close = self._win_btn("✕", "关闭", self.close, close=True)
+        for b in (self.btn_min, self.btn_max, self.btn_close):
+            h.addWidget(b)
+        return box
+
+    def _win_btn(self, text: str, tip: str, slot, close: bool = False) -> QPushButton:
+        b = QPushButton(text, self)
+        b.setFixedSize(28, 26)
+        b.setToolTip(tip)
+        b.setCursor(Qt.PointingHandCursor)
+        b.setFont(QFont("Microsoft YaHei UI", 10))
+        b.clicked.connect(lambda _=False: slot())
+        b._close = close
+        self._wbtns.append(b)
+        return b
+
+    def _style_win_btns(self) -> None:
+        pal = self.pal
+        for b in getattr(self, "_wbtns", []):
+            try:
+                if getattr(b, "_close", False):
+                    hover = "#e5484d"
+                    hv_fg = "#ffffff"
+                else:
+                    hover = rgba(pal["text"], 0.12)
+                    hv_fg = pal["text"]
+                b.setStyleSheet(
+                    f"QPushButton {{ background: transparent; color: {pal['dim']};"
+                    " border: none; border-radius: 13px; }"
+                    f"QPushButton:hover {{ background: {hover}; color: {hv_fg}; }}")
+                if b is getattr(self, "btn_max", None):
+                    b.setText("❐" if self.isMaximized() else "□")
+            except RuntimeError:
+                pass
 
     # ------------------------------------------------------------ 顶部任务条
     def _task_start(self, name: str) -> None:
@@ -2482,14 +2716,14 @@ class ML(QWidget):
         body = QHBoxLayout()
         body.setSpacing(8)
         side_card = Card(self, tier="nav")
-        side_card.setFixedWidth(84)
+        side_card.setFixedWidth(52)
         side = QVBoxLayout(side_card)
-        side.setContentsMargins(8, 10, 8, 10)
-        side.setSpacing(6)
+        side.setContentsMargins(6, 10, 6, 10)
+        side.setSpacing(8)
         self.stack = SmoothStack(self, scale=1.0, slide=16)
         self.stack.setStyleSheet("background: transparent;")
-        for i, (name, key) in enumerate(NAV):
-            b = NavBtn(self, name)
+        for i, (name, key, icon) in enumerate(NAV):
+            b = NavBtn(self, name, icon)
             b.clicked.connect(lambda _=False, idx=i: self.go(idx))
             self.navs.append(b)
             side.addWidget(b)
@@ -2522,14 +2756,17 @@ class ML(QWidget):
         return body
 
     def _build_foot(self) -> Card:
-        card = Card(self, 10)
-        card.setFixedHeight(34)
+        card = Card(self, 10, tier="clear")
+        card.setFixedHeight(30)
         h = QHBoxLayout(card)
         h.setContentsMargins(12, 2, 12, 2)
         self.status = self.lab("就绪", "dim", 9)
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         h.addWidget(self.status, 1)
-        h.addWidget(self.lab("v1.4.0 · Qt", "faint", 9))
+        # 版本号只认 core/update.py 的 APP_VERSION，别再手写死数字，
+        # 不然标题栏是 v1.0.0、底栏还是老的 v1.4.0，用户一眼就看出对不上
+        self.ver_lab = self.lab(f"v{appupdate.APP_VERSION} · Qt", "faint", 9)
+        h.addWidget(self.ver_lab)
         return card
 
     def _vscroll(self, inner: QWidget | None = None) -> tuple[QScrollArea, QVBoxLayout]:
@@ -2641,6 +2878,7 @@ class ML(QWidget):
         lv.addWidget(self.side_hint)
 
         self.btn_play = Btn(self, "启动游戏", "accent", parent=left)
+        self.btn_play.setIconSize(QSize(14, 14))
         self.btn_play.setMinimumHeight(48)
         self.btn_play.clicked.connect(self.launch)
         lv.addWidget(self.btn_play)
@@ -6767,8 +7005,8 @@ class ML(QWidget):
 
     def _reset_look(self) -> None:
         for key, val in (("theme_mode", "light"), ("glass_mode", "semi"),
-                         ("glass_alpha", 45), ("glass_radius", 14),
-                         ("bg_dim", 45), ("accent", "#f0902e")):
+                         ("glass_alpha", 45), ("glass_radius", 18),
+                         ("bg_dim", 40), ("accent", "#f0902e")):
             self.cfg.set(key, val)
         self.pal = dict(DARK if False else LIGHT)
         self.pal["accent"] = self.cfg.get("accent")
@@ -7281,6 +7519,113 @@ class ML(QWidget):
         threading.Thread(target=work, daemon=True).start()
 
     # ---------------------------------------------------------------- 杂项
+    EDGE = 7
+
+    def toggle_max(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+        self._sync_frame()
+
+    def _sync_frame(self) -> None:
+        """最大化时贴边、去圆角；平时留 10px 边距给圆角和描边。"""
+        try:
+            mx = self.isMaximized()
+        except RuntimeError:
+            return
+        m = 0 if mx else 10
+        lay = getattr(self, "_outer", None)
+        if lay is not None:
+            lay.setContentsMargins(m, m, m, m)
+        pal = self.pal
+        glass = QColor(pal["tone_page"])
+        glass.setAlphaF(max(0.0, min(1.0, self.tier_alpha("page"))))
+        edge = QColor(20, 30, 50, 46) if pal is LIGHT else QColor(255, 255, 255, 46)
+        self.bd.set_frame(0 if mx else self.radius, glass, edge)
+        self._style_win_btns()
+
+    def _edge_hit(self, pos: QPoint) -> str:
+        try:
+            if self.isMaximized():
+                return ""
+        except RuntimeError:
+            return ""
+        w, h, m = self.width(), self.height(), self.EDGE
+        x, y = pos.x(), pos.y()
+        top, bottom = y <= m, y >= h - m
+        left, right = x <= m, x >= w - m
+        if top and left:
+            return "tl"
+        if top and right:
+            return "tr"
+        if bottom and left:
+            return "bl"
+        if bottom and right:
+            return "br"
+        if top:
+            return "t"
+        if bottom:
+            return "b"
+        if left:
+            return "l"
+        if right:
+            return "r"
+        return ""
+
+    def _cursor_for(self, edge: str):
+        return {"l": Qt.SizeHorCursor, "r": Qt.SizeHorCursor,
+                "t": Qt.SizeVerCursor, "b": Qt.SizeVerCursor,
+                "tl": Qt.SizeFDiagCursor, "br": Qt.SizeFDiagCursor,
+                "tr": Qt.SizeBDiagCursor, "bl": Qt.SizeBDiagCursor}.get(edge, Qt.ArrowCursor)
+
+    def _do_resize(self, gp: QPoint) -> None:
+        if self._edge_geo is None or self._edge_from is None:
+            return
+        g = QRect(self._edge_geo)
+        d = gp - self._edge_from
+        minw, minh = self.minimumWidth(), self.minimumHeight()
+        if "l" in self._edges:
+            g.setLeft(min(g.left() + d.x(), g.right() - minw + 1))
+        if "r" in self._edges:
+            g.setRight(max(g.right() + d.x(), g.left() + minw - 1))
+        if "t" in self._edges:
+            g.setTop(min(g.top() + d.y(), g.bottom() - minh + 1))
+        if "b" in self._edges:
+            g.setBottom(max(g.bottom() + d.y(), g.top() + minh - 1))
+        self.setGeometry(g)
+
+    def mousePressEvent(self, ev) -> None:  # noqa: N802
+        if ev.button() == Qt.LeftButton:
+            e = self._edge_hit(ev.position().toPoint())
+            if e:
+                self._edges = e
+                self._edge_from = ev.globalPosition().toPoint()
+                self._edge_geo = self.geometry()
+                ev.accept()
+                return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:  # noqa: N802
+        if self._edges and ev.buttons() & Qt.LeftButton:
+            self._do_resize(ev.globalPosition().toPoint())
+            ev.accept()
+            return
+        self.setCursor(self._cursor_for(self._edge_hit(ev.position().toPoint())))
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev) -> None:  # noqa: N802
+        self._edges = ""
+        self._edge_from = None
+        self._edge_geo = None
+        self.setCursor(Qt.ArrowCursor)
+        super().mouseReleaseEvent(ev)
+
+    def changeEvent(self, ev) -> None:  # noqa: N802
+        if ev.type() == QEvent.WindowStateChange:
+            QTimer.singleShot(0, self._sync_frame)
+        super().changeEvent(ev)
+
     def resizeEvent(self, ev) -> None:  # noqa: N802
         self.bd.setGeometry(self.rect())
         super().resizeEvent(ev)
@@ -7441,7 +7786,7 @@ def main() -> int:
     for arg in sys.argv[1:]:
         if arg.startswith("--page="):
             key = arg.split("=", 1)[1].strip()
-            for i, (_, k) in enumerate(NAV):
+            for i, (_, k, *_rest) in enumerate(NAV):
                 if k == key:
                     QTimer.singleShot(0, lambda i=i: w.go(i))
                     break

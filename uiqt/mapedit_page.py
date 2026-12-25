@@ -14,17 +14,18 @@ import math
 import os
 import time
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QImage, QPainter, QPen, QPixmap, QPolygonF,
                            QTransform)
 from PySide6.QtWidgets import (QApplication, QComboBox, QFrame, QHBoxLayout, QLabel,
                                QLineEdit, QScrollArea, QSizePolicy, QSpinBox,
                                QStackedWidget, QVBoxLayout, QWidget)
 
-from core import blocktex as BT
 from core import mapedit as ME
 from core import mapsource as MS
-from core import voxel3d as V3
+from core import mcfunc
+from core import liveedit
+from core import winkey
 from core import worlds
 from uiqt.app import Btn, Card, SmoothStack, rgba
 
@@ -61,6 +62,33 @@ class SoftBtn(Btn):
             f"QPushButton:hover {{ background: {rgba(pal['tone_widget'], min(1.0, a + 0.40))}; }}"
             f"QPushButton:disabled {{ background: transparent; color: {pal['faint']};"
             f" border: 1px solid {pal['inner_edge']}; }}")
+
+
+# 新版贴图是灰阶的，颜色要靠乘色（原版是运行时按生物群系染的）
+TINT = {
+    # 草、草方块顶面、草类植物
+    "grass_block": (124, 189, 89), "short_grass": (124, 189, 89),
+    "tall_grass": (124, 189, 89), "fern": (124, 189, 89),
+    "large_fern": (124, 189, 89), "potted_fern": (124, 189, 89),
+    "sugar_cane": (124, 189, 89), "vine": (124, 189, 89),
+    "lily_pad": (90, 168, 90), "moss_block": (96, 145, 70),
+    "bush": (124, 189, 89), "firefly_bush": (124, 189, 89),
+    "short_dry_grass": (171, 148, 90), "tall_dry_grass": (171, 148, 90),
+    # 树叶
+    "oak_leaves": (89, 168, 48), "jungle_leaves": (89, 168, 48),
+    "acacia_leaves": (89, 168, 48), "dark_oak_leaves": (89, 168, 48),
+    "mangrove_leaves": (89, 168, 48), "azalea_leaves": (89, 168, 48),
+    "flowering_azalea_leaves": (89, 168, 48),
+    "spruce_leaves": (97, 153, 97), "birch_leaves": (128, 167, 85),
+    "cherry_leaves": (242, 167, 201), "pale_oak_leaves": (143, 155, 143),
+    # 水 / 红石
+    "water": (63, 118, 228), "flowing_water": (63, 118, 228),
+    "redstone_wire": (200, 34, 34),
+}
+
+# 这些贴图是「动画帧竖排」（水/岩浆），只取第一帧
+ANIMATED = {"water", "lava", "flowing_water", "flowing_lava", "water_still", "lava_still",
+            "fire", "soul_fire", "magma"}
 
 
 class MapView(QWidget):
@@ -118,6 +146,13 @@ class MapView(QWidget):
         pal = self.win.pal
         base = QColor(pal["tone_inner"])
         # 没生成的区块固定用深色（不管浅色/深色主题都一眼看得出「这里没东西」）
+        # 普通模式 = 只看当前 Y 层；俯视模式 = 每列从上往下第一块（表面）+ 整列操作
+        self.mode = "layer"
+        self.tex = None                 # core.textures.TexturePack，页面注入
+        self._tile_cache: dict = {}     # (方块, 像素大小) -> QImage
+        self._top_cache: dict = {}      # (x, z) -> (y, block)
+        self._frame_key = None          # 底图缓存：视口/数据没变就不重画
+        self._frame_pix = None
         self._void_pair = (self._bgra(34, 37, 43),) * 2
         self._void_hex = "#22252b"
         # 空气：平铺底色，不做棋盘格，免得看着像透明背景
@@ -131,7 +166,10 @@ class MapView(QWidget):
 
     @staticmethod
     def _bgra(r: int, g: int, b: int) -> bytes:
-        return bytes((max(0, min(255, b)), max(0, min(255, g)), max(0, min(255, r)), 0))
+        # 第 4 个字节在 Format_RGB32 里是「不用」的填充位，但必须填 255：这台启动器的窗口是
+        # 无边框 + 半透明（WA_TranslucentBackground），画布贴图会被 Qt 转成带 alpha 的格式
+        # 再缩放合成，填 0 就变成整块透明 —— 屏幕上直接透到桌面、鼠标也点不中。
+        return bytes((max(0, min(255, b)), max(0, min(255, g)), max(0, min(255, r)), 255))
 
     def _pair(self, r: int, g: int, b: int) -> tuple[bytes, bytes]:
         """一格颜色的两个变体（棋盘格微差，让方格看得清）。"""
@@ -152,7 +190,7 @@ class MapView(QWidget):
     def _see_below(s, x: int, y: int, z: int) -> tuple:
         """这一列在 y 下面最近的非空气方块 → (方块, 差了几层)；没有 / 没生成 → (None, 0)。
 
-        先查 3D 那套列段缓存（整列最高那几段已经算好、改动会自动作废）：当前层悬空在树顶/云层上面时
+        先查按区块缓存的列段（整列最高那几段已经算好、改动会自动作废）：当前层悬空在树顶/云层上面时
         一次就拿到地表；列段里没有（比如掉在洞穴里、下面还有更深的空间）再一格一格往下扫到底。
         """
         try:
@@ -190,7 +228,7 @@ class MapView(QWidget):
             f = max(0.45, 0.80 - 0.05 * (bucket - 1))
 
             def sh(t: bytes) -> bytes:
-                return bytes((int(t[0] * f), int(t[1] * f), int(t[2] * f), 0))
+                return bytes((int(t[0] * f), int(t[1] * f), int(t[2] * f), 255))
 
             pair = (sh(base[0]), sh(base[1]))
             self._dim_colors[key] = pair
@@ -283,15 +321,128 @@ class MapView(QWidget):
             self.scale = ms
             self.update()
 
-    # ---------------------------------------------------------------- 绘制
-    def paintEvent(self, ev):  # noqa: N802
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor(self._void_hex))
+    # ---------------------------------------------------------------- 模式 / 贴图
+    def set_mode(self, mode: str) -> None:
+        mode = mode if mode in ("layer", "top") else "layer"
+        if mode == self.mode:
+            return
+        self.mode = mode
+        self._top_cache.clear()
+        self._below.clear()
+        self.update()
+
+    def set_textures(self, pack) -> None:
+        """换上原版贴图包（None = 退回纯色）。"""
+        self.tex = pack
+        self._tile_cache.clear()
+        self.update()
+
+    def tile(self, block, size: int):
+        """方块贴图按格子像素大小缩好的 QImage；没这张贴图返回 None（用纯色兜底）。"""
+        key = (block, size)
+        if key in self._tile_cache:
+            return self._tile_cache[key]
+        img = None
+        if self.tex is not None and block is not None and not ME.is_air(block):
+            try:
+                data = self.tex.png(block)
+            except Exception:  # noqa: BLE001 — 贴图读坏了不能画不出图
+                data = None
+            if data:
+                src = QImage.fromData(data)
+                if not src.isNull():
+                    if src.height() > src.width() * 2:
+                        # 水的贴图是一串动画帧竖着排的，只取第一帧
+                        src = src.copy(0, 0, src.width(), src.width())
+                    t = src.convertToFormat(QImage.Format_ARGB32_Premultiplied).scaled(
+                        size, size, Qt.IgnoreAspectRatio, Qt.FastTransformation)
+                    img = QPixmap.fromImage(self._tint(t, ME.short_id(block)))
+        if len(self._tile_cache) > 1200:
+            self._tile_cache.clear()
+        self._tile_cache[key] = img
+        return img
+
+    @staticmethod
+    def _tint(img, key: str):
+        """给灰阶贴图乘上原版色（草绿、叶绿、水蓝、红石红）；不认识的方块原样返回。"""
+        col = TINT.get(key)
+        if col is None:
+            return img
+        out = QImage(img.size(), QImage.Format_ARGB32_Premultiplied)
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.drawImage(0, 0, img)
+        p.setCompositionMode(QPainter.CompositionMode_Multiply)
+        p.fillRect(out.rect(), QColor(col[0], col[1], col[2]))
+        # 乘色会把透明区域一起涂满（红石线、玻璃、花草都会被糊成色块），
+        # 再按原图 alpha 削一遍，只留下原本有像素的地方
+        p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+        p.drawImage(0, 0, img)
+        p.end()
+        return out
+
+    def top_cell(self, x: int, z: int):
+        """俯视模式：这一列从上往下第一块非空气方格 → (y, block)；整列空气 → (None, None)。"""
         s = self.session
         if s is None:
-            p.end()
-            return
+            return (None, None)
+        key = (x, z)
+        hit = self._top_cache.get(key)
+        if hit is not None:
+            return hit
+        res = (None, None)
+        try:
+            segs = s.column_segs(x >> 4, z >> 4)
+        except Exception:  # noqa: BLE001
+            segs = None
+        if segs:
+            lst = segs[(z & 15) * 16 + (x & 15)]
+            if lst:
+                res = (lst[0][0], lst[0][2])
+        self._top_cache[key] = res
+        return res
+
+    def cell_at(self, x: int, z: int):
+        """画布上这一格「代表」的是哪块：普通模式 = 当前 Y 层（空气就透出下面那块），
+        俯视模式 = 这一列最上面那块。返回 (y, block)。"""
+        s = self.session
+        if s is None:
+            return (self.y, None)
+        if self.mode == "top":
+            return self.top_cell(x, z)
+        y = self.y
+        b = s.get_block(x, y, z)
+        if b is None or ME.is_air(b):
+            sb, sd = self._see_below(s, x, y, z)
+            if sb is not None:
+                return (y - sd, sb)
+        return (y, b)
+
+    def drop_cell_cache(self, x: int, z: int) -> None:
+        self._below.pop((x, z), None)
+        self._top_cache.pop((x, z), None)
+
+    # ---------------------------------------------------------------- 底图（带缓存）
+    def _base_frame(self):
+        """把整块地图画进一张 QPixmap 缓存起来：视口/数据/模式没变就直接复用，
+        省得每动一下鼠标就把几千格贴图重画一遍。"""
+        s = self.session
+        if s is None:
+            return None
+        key = (id(s), len(getattr(s, "_undo", ())), len(getattr(s, "_redo", ())),
+               getattr(s, "dim", ""), self.mode, self.y,
+               round(self.vx, 4), round(self.vz, 4), round(self.scale, 6),
+               self.width(), self.height(), id(self.tex))
+        if key == self._frame_key and self._frame_pix is not None:
+            return self._frame_pix
+
         w, h = max(1, self.width()), max(1, self.height())
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pix = QPixmap(int(w * dpr), int(h * dpr))
+        pix.setDevicePixelRatio(dpr)
+        pix.fill(QColor(self._void_hex))
+        p = QPainter(pix)
+
         sc = self.scale
         x0 = int(math.floor(self.vx))
         z0 = int(math.floor(self.vz))
@@ -310,33 +461,67 @@ class MapView(QWidget):
             self._below = {}
             self._below_key = ekey
         below = self._below
-        buf = bytearray(cols * rows * 4)
-        o = 0
+        top_mode = self.mode == "top"
+        tex = self.tex
+        # 格子像素大小取整：贴图按这个尺寸预缩放好，绘制时 1:1 贴上去（不缩放，快）
+        size = max(2, int(round(sc)))
+        p.setRenderHint(QPainter.SmoothPixmapTransform, False)
         for iz in range(rows):
             z = z0 + iz
+            py = int(round((z - self.vz) * sc))
             for ix in range(cols):
                 x = x0 + ix
-                b = getb(x, y, z)
+                px = int(round((x - self.vx) * sc))
                 depth = 0
-                if b is not None and ME.is_air(b):
-                    # 当前 Y 层是空气：往下找最近的非空气方块，像从上面看一样「透过空气看到底下」
-                    got = below.get((x, z))
-                    if got is None:
-                        got = self._see_below(s, x, y, z)
-                        below[(x, z)] = got
-                    if got[0] is not None:
-                        b, depth = got
+                if top_mode:
+                    # 俯视：这一列最上面那块（看到的就是它）
+                    _ty, b = self.top_cell(x, z)
+                else:
+                    b = getb(x, y, z)
+                    if b is not None and ME.is_air(b):
+                        got = below.get((x, z))
+                        if got is None:
+                            got = self._see_below(s, x, y, z)
+                            below[(x, z)] = got
+                        if got[0] is not None:
+                            b, depth = got
+                # 贴图多画 1px（size+1）：格子像素取整后和格间距差一点点，
+                # 不然相邻格之间会露出 1px 的缝，看着像一层灰色网格线
+                img = self.tile(b, size + 1) if tex is not None else None
+                if img is not None:
+                    p.drawPixmap(QPoint(px, py), img)
+                    if depth:
+                        # 当前层是空气、底下透出来的那块：压一层半透明黑，
+                        # 一眼就能分出「这格是空的」和「这格真有方块」
+                        p.fillRect(px, py, size + 1, size + 1, QColor(0, 0, 0, 96))
+                    continue
                 if depth:
-                    pair = self._dim_pair(b, depth)      # 底下透出来的：压暗一点，和当前层区分开
+                    pair = self._dim_pair(b, depth)
+                    c = pair[(x + z) & 1]
                 else:
                     pair = colors.get(b)
                     if pair is None:
                         pair = self._color_pair(b)
-                buf[o:o + 4] = pair[(x + z) & 1]
-                o += 4
-        img = QImage(bytes(buf), cols, rows, cols * 4, QImage.Format_RGB32)
-        p.setRenderHint(QPainter.SmoothPixmapTransform, False)
-        p.drawImage(QRectF((x0 - self.vx) * sc, (z0 - self.vz) * sc, cols * sc, rows * sc), img)
+                    c = pair[(x + z) & 1]
+                p.fillRect(px, py, size, size, QColor(c[2], c[1], c[0]))
+        p.end()
+        self._frame_key = key
+        self._frame_pix = pix
+        return pix
+
+    # ---------------------------------------------------------------- 绘制
+    def paintEvent(self, ev):  # noqa: N802
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(self._void_hex))
+        s = self.session
+        if s is None:
+            p.end()
+            return
+        w, h = max(1, self.width()), max(1, self.height())
+        sc = self.scale
+        pix = self._base_frame()
+        if pix is not None:
+            p.drawPixmap(0, 0, pix)
 
         # 叠加层：选区、光标
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -388,18 +573,39 @@ class MapView(QWidget):
             self.hovered.emit(-1, -1, -1, None)
             return
         hx, hz = self.hover
-        self.hovered.emit(hx, self.y, hz, self.session.get_block(hx, self.y, hz))
+        if self.mode == "top":
+            ty, b = self.top_cell(hx, hz)
+            self.hovered.emit(hx, ty if ty is not None else -1, hz, b)
+        else:
+            self.hovered.emit(hx, self.y, hz, self.session.get_block(hx, self.y, hz))
 
     def _brush_at(self, bx: int, bz: int) -> int:
-        if self.session is None:
+        s = self.session
+        if s is None:
             return 0
         r = self.radius
-        for dz in range(-r, r + 1):              # 动过的列：透出缓存作废
+        for dz in range(-r, r + 1):              # 动过的列：透出/表面缓存作废
             for dx in range(-r, r + 1):
-                self._below.pop((bx + dx, bz + dz), None)
-        if self.tool == "erase":
-            return self.session.paint(bx, bz, self.y, "minecraft:air", self.radius)
-        return self.session.paint(bx, bz, self.y, self.block, self.radius)
+                self.drop_cell_cache(bx + dx, bz + dz)
+        if self.mode != "top":
+            if self.tool == "erase":
+                return s.paint(bx, bz, self.y, "minecraft:air", self.radius)
+            return s.paint(bx, bz, self.y, self.block, self.radius)
+        # 俯视模式：每一格各改各的表面那一层（不同列高度不一样，只能逐格 paint）
+        n = 0
+        for dz in range(-r, r + 1):
+            for dx in range(-r, r + 1):
+                x, z = bx + dx, bz + dz
+                ty, cur = self.top_cell(x, z)
+                if self.tool == "erase":
+                    if cur is None or ME.is_air(cur):
+                        continue
+                    n += s.paint(x, z, ty, "minecraft:air", 0)
+                else:
+                    y = ty if (cur is not None and not ME.is_air(cur)) else self.y
+                    n += s.paint(x, z, y, self.block, 0)
+                self.drop_cell_cache(x, z)
+        return n
 
     def _brush_line(self, x0: int, z0: int, x1: int, z1: int) -> int:
         """Bresenham 连线，避免鼠标挪太快中间断格。"""
@@ -452,7 +658,17 @@ class MapView(QWidget):
             self.update()
             self.selection_changed.emit()
         elif self.tool == "pick":
-            b = self.session.get_block(bx, self.y, bz)
+            if self.mode == "top":
+                # 俯视模式：吸这一列最上面那块（看到的即吸到）
+                _ty, b = self.top_cell(bx, bz)
+            else:
+                b = self.session.get_block(bx, self.y, bz)
+                if b is None or ME.is_air(b):
+                    # 当前 Y 层是空气时，画布上看到的是「底下透出来的那块」，
+                    # 吸管也吸那块 —— 否则在空地上吸永远是「吸不到东西」
+                    got = self._see_below(self.session, bx, self.y, bz)
+                    if got[0] is not None:
+                        b = got[0]
             self.picked.emit(b)
 
     def mouseMoveEvent(self, ev):  # noqa: N802
@@ -540,370 +756,6 @@ class MapView(QWidget):
         super().keyPressEvent(ev)
 
 
-class MapView3D(QWidget):
-    """3D 视图：正交投影的体素地形（CPU 渲染，不用 OpenGL）。
-
-    左键 = 用当前工具（画笔在命中面的外侧放方块，「删除」工具或 Shift+左键挖掉点中的方块，吸管吸取）；
-    右键拖动 = 转动视角；中键拖动 = 平移；滚轮 = 以光标为中心缩放；R = 复位视角。
-    """
-
-    hovered = Signal(int, int, int, object)
-    picked = Signal(object)
-    edited = Signal()
-    undo_req = Signal()
-    redo_req = Signal()
-
-    RADIUS = 96
-
-    def __init__(self, win, parent=None):
-        super().__init__(parent)
-        self.win = win
-        self.session = None
-        self.cam = V3.Camera()
-        self.tool = "brush"
-        self.radius = 0
-        self.block = None
-        self.scene = None
-        self.info: dict = {}
-        self.hover = None
-        self._key = None
-        self._btn = 0
-        self._press = None
-        self._last_cell = None
-        self._msg = ""
-        self._bg = QColor(24, 26, 30)
-        self._text = QColor(200, 205, 215)
-        self._accent = QColor(255, 150, 60)
-        self._brushes: dict = {}          # (方块, 面, 明暗) → 贴图画刷
-        self._cache: QPixmap | None = None   # 场景画好的底图（悬停重画时直接贴）
-        self.setMouseTracking(True)
-        self.setFocusPolicy(Qt.StrongFocus)
-        self.setMinimumSize(320, 240)
-        self.apply_theme()
-
-    # ---------------------------------------------------------------- 主题 / 数据
-    def apply_theme(self) -> None:
-        pal = getattr(self.win, "pal", {}) or {}
-        try:
-            self._bg = QColor(pal.get("tone_inner") or "#181a1e")
-            self._text = QColor(pal.get("text") or "#aab0bc")
-            self._accent = QColor(pal.get("accent") or "#ff963c")
-        except (TypeError, ValueError):
-            pass
-        self._cache = None
-        self.update()
-
-    def set_session(self, s) -> None:
-        self.session = s
-        self.hover = None
-        self.scene = None
-        self._key = None
-        self._cache = None
-        self._msg = ""
-        self._last_cell = None
-        if s is not None:
-            cx, cz = s.center()
-            y = s.card_height()
-            self.cam = V3.Camera(target=(cx + 0.5, y + 0.5, cz + 0.5),
-                                 yaw=45.0, pitch=38.0,
-                                 scale=max(1.2, min(6.0, self.width() / 150.0)),
-                                 w=max(1, self.width()), h=max(1, self.height()))
-        self.update()
-
-    def set_tool(self, tool: str) -> None:
-        self.tool = tool
-        self._msg = ""
-        self.update()
-
-    def set_radius(self, r: int) -> None:
-        self.radius = max(0, int(r))
-
-    def set_block(self, block) -> None:
-        self.block = block
-
-    def set_y(self, y: int) -> None:
-        self.cam.ty = float(y) + 0.5
-        self.invalidate()
-
-    def reset_cam(self) -> None:
-        if self.session is None:
-            return
-        cx, cz = self.session.center()
-        self.cam.look_at(cx + 0.5, self.session.card_height() + 0.5, cz + 0.5)
-        self.cam.yaw = 45.0
-        self.cam.pitch = 38.0
-        self.cam.touch()
-        self.invalidate()
-
-    def invalidate(self) -> None:
-        self.scene = None
-        self._key = None
-        self._cache = None
-        self.update()
-
-    def rebuild(self, force: bool = False) -> None:
-        if self.session is None:
-            self.scene, self.info = None, {}
-            self._cache = None
-            return
-        st = tuple(round(v, 4) for v in (self.cam.tx, self.cam.ty, self.cam.tz,
-                                         self.cam.yaw, self.cam.pitch, self.cam.scale))
-        key = (st, self.width(), self.height(), len(getattr(self.session, "_undo", ())),
-               getattr(self.session, "dim", ""))
-        if not force and self.scene is not None and key == self._key and self._cache is not None:
-            return
-        # 放大看细节时，屏幕外那一大圈不用算：半径跟着可见范围缩，省时间、步长还能更细
-        radius = self.RADIUS
-        if self.cam.scale > 0:
-            need = int(max(self.width(), self.height()) / self.cam.scale / 2.0) + 24
-            radius = max(32, min(self.RADIUS, need))
-        try:
-            self.scene, self.info = V3.build_scene(self.session, self.cam,
-                                                   radius=radius, max_polys=7000)
-        except Exception:  # noqa: BLE001 — 3D 画不出来也不能把编辑器整个带崩
-            self.scene, self.info = [], {}
-        self._key = key
-        self._render_cache()
-
-    # ---------------------------------------------------------------- 绘制
-    def _brush(self, block, face: str, k: float) -> QBrush:
-        """方块贴图画刷（按明暗预先调好亮度，缓存着反复用）。"""
-        lvl = int(round(k * 100))
-        key = (block, face, lvl)
-        br = self._brushes.get(key)
-        if br is None:
-            data = BT.texture(block, face)
-            if lvl != 100:
-                ba = bytearray(data)
-                m = lvl / 100.0
-                for i in range(0, len(ba), 4):
-                    ba[i] = min(255, int(ba[i] * m))
-                    ba[i + 1] = min(255, int(ba[i + 1] * m))
-                    ba[i + 2] = min(255, int(ba[i + 2] * m))
-                data = bytes(ba)
-            img = QImage(data, BT.SIZE, BT.SIZE, BT.SIZE * 4, QImage.Format_RGBA8888).copy()
-            br = QBrush(QPixmap.fromImage(img))
-            if len(self._brushes) > 600:
-                self._brushes.clear()
-            self._brushes[key] = br
-        return br
-
-    def _render_cache(self) -> None:
-        """把整个场景画进一张 QPixmap：之后鼠标悬停（只重画光标）直接贴这张，不用重画地形。"""
-        w, h = max(1, self.width()), max(1, self.height())
-        pm = QPixmap(w, h)
-        pm.fill(self._bg)
-        if self.scene:
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.Antialiasing, False)
-            p.setRenderHint(QPainter.SmoothPixmapTransform, False)
-            cam = self.cam
-            tfs: dict = {}
-            for poly in self.scene:
-                if len(poly) < 4:
-                    continue
-                pts = poly[2]
-                xs = [q[0] for q in pts]
-                ys = [q[1] for q in pts]
-                if max(xs) < -2 or min(xs) > w + 2 or max(ys) < -2 or min(ys) > h + 2:
-                    continue            # 整个面在屏幕外：不画（放大后能省一大半）
-                block, face, plane, coord, u0, v0, du, dv, k = poly[3]
-                tkey = (plane, coord)
-                tf = tfs.get(tkey)
-                if tf is None:
-                    tf = QTransform(*V3.tex_matrix(cam, plane, coord))
-                    tfs[tkey] = tf
-                p.setTransform(tf)
-                # 和原版一样贴材质：按面所在的平面做仿射变换，拿 16×16 的方块贴图铺满
-                p.fillRect(QRectF(u0 * 16.0, v0 * 16.0, du * 16.0, dv * 16.0),
-                           self._brush(block, face, k))
-            p.resetTransform()
-            p.end()
-        self._cache = pm
-
-    def paintEvent(self, ev):  # noqa: N802
-        self.rebuild()
-        p = QPainter(self)
-        if (self._cache is not None and self._cache.width() == self.width()
-                and self._cache.height() == self.height()):
-            p.drawPixmap(0, 0, self._cache)
-        else:
-            p.fillRect(self.rect(), self._bg)
-        if self.session is None:
-            p.setPen(self._text)
-            p.drawText(self.rect(), Qt.AlignCenter, "还没有打开地图")
-            p.end()
-            return
-        if not self.scene:
-            p.setPen(self._text)
-            p.drawText(self.rect(), Qt.AlignCenter,
-                       "这一片没有区块\n（右键拖动换角度，滚轮拉远，R 复位）")
-        if self.hover is not None:
-            self._draw_cursor(p)
-        p.setPen(self._text)
-        f = p.font()
-        f.setPointSize(9)
-        p.setFont(f)
-        info = self.info or {}
-        # 左上角小字垫一层半透明底：不管背后地形是什么颜色都读得清
-        plate = QColor(self._bg)
-        plate.setAlpha(196)
-        p.setPen(Qt.NoPen)
-        p.setBrush(plate)
-        p.drawRoundedRect(QRectF(6, 6, 306, 50), 6, 6)
-        p.setPen(self._text)
-        p.drawText(14, 26, f"3D · 朝向 {int(self.cam.yaw) % 360}° / 俯角 {int(self.cam.pitch)}°"
-                           f" · {self.cam.scale:.1f} px/格")
-        p.drawText(14, 47, f"{info.get('polys', 0)} 个面 · 半径 {info.get('radius', self.RADIUS)} 格"
-                           f" · 步长 {info.get('step', 1)} 格")
-        if self._msg:
-            p.setPen(self._accent)
-            p.drawText(12, self.height() - 14, self._msg)
-        p.end()
-
-    def _draw_cursor(self, p: QPainter) -> None:
-        x, y, z, _n = self.hover
-        proj = self.cam.project
-        a = proj(x, y + 1, z)
-        b = proj(x + 1, y + 1, z)
-        c = proj(x + 1, y + 1, z + 1)
-        d = proj(x, y + 1, z + 1)
-        p.setBrush(Qt.NoBrush)
-        col = QColor(229, 72, 77) if self.tool == "erase" else QColor(self._accent)
-        p.setPen(QPen(col, 2))
-        p.drawPolygon(QPolygonF([QPointF(a[0], a[1]), QPointF(b[0], b[1]),
-                                 QPointF(c[0], c[1]), QPointF(d[0], d[1])]))
-        for (xx, zz) in ((x, z), (x + 1, z + 1)):
-            q0 = proj(xx, y + 1, zz)
-            q1 = proj(xx, y, zz)
-            p.drawLine(QPointF(q0[0], q0[1]), QPointF(q1[0], q1[1]))
-
-    # ---------------------------------------------------------------- 交互
-    def _pick(self, pos):
-        if self.session is None:
-            return None
-        try:
-            return V3.pick(self.session, self.cam, pos.x(), pos.y())
-        except Exception:  # noqa: BLE001
-            return None
-
-    def _place(self, hit, erase: bool = False) -> int:
-        s = self.session
-        if s is None or hit is None:
-            return 0
-        if erase:
-            # 删：以点中的那格为中心，在它所在的这一层（同一个 Y）画一个水平圆删掉。
-            # 不能走 paint_face（它的“朝外放”语义对删除不成立；法线传 (0,0,0) 会落进
-            # “沿 Z”分支，竖着删出一整片、把地面挖穿到底）。
-            n = s.paint(hit[0], hit[2], hit[1], "minecraft:air", self.radius)
-        else:
-            if self.block is None:
-                return 0
-            n = s.paint_face(hit[0], hit[1], hit[2], self.block, self.radius, hit[3])
-        if n:
-            self.scene = None
-            self._key = None
-            self.update()
-        return n
-
-    def mousePressEvent(self, ev):  # noqa: N802
-        self.setFocus()
-        btn = ev.button()
-        if btn == Qt.LeftButton:
-            self._btn = 1
-            hit = self._pick(ev.position())
-            if hit is None:
-                self._msg = "这里没打到方块（对着地形点）"
-                self.update()
-                return
-            if self.tool == "pick":
-                self.picked.emit(self.session.get_block(hit[0], hit[1], hit[2]))
-                return
-            if self.tool == "select":
-                self._msg = "3D 里不做矩形选区 —— 切回 2D 再拖"
-                self.update()
-                return
-            self.session.stroke_begin()
-            self._place(hit, erase=(self.tool == "erase" or bool(ev.modifiers() & Qt.ShiftModifier)))
-            self._last_cell = hit
-            self._msg = ""
-        elif btn == Qt.RightButton:
-            self._btn = 2
-            self._press = ev.position()
-        elif btn == Qt.MiddleButton:
-            self._btn = 3
-            self._press = ev.position()
-
-    def mouseMoveEvent(self, ev):  # noqa: N802
-        pos = ev.position()
-        if self._btn == 2 and self._press is not None:
-            d = pos - self._press
-            self._press = pos
-            self.cam.orbit(d.x(), -d.y(), 0.45)
-            self.invalidate()
-            return
-        if self._btn == 3 and self._press is not None:
-            d = pos - self._press
-            self._press = pos
-            self.cam.pan(d.x(), d.y())
-            self.invalidate()
-            return
-        hit = self._pick(pos)
-        self.hover = hit
-        if hit is not None and self.session is not None:
-            self.hovered.emit(hit[0], hit[1], hit[2],
-                              self.session.get_block(hit[0], hit[1], hit[2]))
-        else:
-            self.hovered.emit(-1, -1, -1, None)
-        if (self._btn == 1 and hit is not None and self.tool in ("brush", "erase")
-                and hit != self._last_cell):
-            self._place(hit, erase=(self.tool == "erase"
-                                    or bool(ev.modifiers() & Qt.ShiftModifier)))
-            self._last_cell = hit
-        self.update()
-
-    def mouseReleaseEvent(self, ev):  # noqa: N802
-        if self._btn == 1 and self.tool in ("brush", "erase") and self.session is not None:
-            n = self.session.stroke_end()
-            if n:
-                self.edited.emit()
-        self._btn = 0
-        self._press = None
-        self._last_cell = None
-
-    def wheelEvent(self, ev):  # noqa: N802
-        if self.session is None:
-            return
-        pos = ev.position()
-        step = ev.angleDelta().y()
-        self.cam.zoom_at(pos.x(), pos.y(), 1.2 if step > 0 else 1 / 1.2)
-        self.invalidate()
-
-    def leaveEvent(self, ev):  # noqa: N802
-        self.hover = None
-        self.hovered.emit(-1, -1, -1, None)
-        self.update()
-
-    def keyPressEvent(self, ev):  # noqa: N802
-        key = ev.key()
-        mods = ev.modifiers()
-        if key == Qt.Key_R and not (mods & Qt.ControlModifier):
-            self.reset_cam()
-            return
-        if mods & Qt.ControlModifier and key in (Qt.Key_Z, Qt.Key_Y):
-            (self.undo_req if key == Qt.Key_Z and not (mods & Qt.ShiftModifier)
-             else self.redo_req).emit()
-            return
-        super().keyPressEvent(ev)
-
-    def resizeEvent(self, ev):  # noqa: N802
-        super().resizeEvent(ev)
-        old = (self.cam.w, self.cam.h)
-        self.cam.resize(self.width(), self.height())
-        if (self.cam.w, self.cam.h) != old:      # 尺寸真变了才重算（重复的同尺寸事件不白算）
-            self._key = None
-            self._cache = None
-
 
 def _elide_path(path: str, keep: int = 66) -> str:
     if len(path) <= keep:
@@ -919,10 +771,17 @@ class MapEditPage(QWidget):
     def __init__(self, win):
         super().__init__(win)
         self.win = win
+        self._view = None          # 画布，等编辑器页显示出来才建（见 _make_view）
+        self._block = "minecraft:stone"   # 当前方块（画布可能还没建，状态先存页面里）
+        self._radius = 1
+        self._tool = "brush"
+        self._mode = "layer"      # layer = 普通模式（只看当前 Y 层）；top = 俯视模式
+        self._y = 64
         self.session: ME.MapSession | None = None
         self.world_list: list[dict] = []
         self.rows: list[QWidget] = []
         self._choices: list[tuple] = []
+        self._extra: list[tuple] = []      # 吸管吸到的、候选表里没有的方块
         self._filtered: list[tuple] = []
         self._confirm_discard = False
         self._platform = "java"
@@ -1016,7 +875,7 @@ class MapEditPage(QWidget):
         self._platform = platform
         pname = "基岩版" if platform == "bedrock" else "Java 版"
         self.list_sub.setText(f"当前平台：{pname} —— 先选是哪个游戏的存档，再进去改方块"
-                              "（画笔 / 删除 / 选区 / 替换 / 吸管 / 撤销重做 / 2D·3D）")
+                              "（画笔 / 删除 / 选区 / 替换 / 吸管 / 撤销重做）")
         self.list_msg.setText("")
         self.sources = self._collect_sources(platform, folders)
         self._fill_games()
@@ -1215,19 +1074,6 @@ class MapEditPage(QWidget):
         self.lbl_dirty = self.win.lab("", "accent", 9, True)
         bh.addWidget(self.lbl_dirty)
         bh.addStretch(1)
-        self.btn_2d = ToolBtn(self.win, "2D", "soft", small=True)
-        self.btn_2d.setCheckable(True)
-        self.btn_2d.setChecked(True)
-        self.btn_2d.setFixedWidth(42)
-        self.btn_2d.setToolTip("俯视切片：按 Y 层精确铺方块")
-        self.btn_2d.clicked.connect(lambda: self.switch_view("2d"))
-        bh.addWidget(self.btn_2d)
-        self.btn_3d = ToolBtn(self.win, "3D", "soft", small=True)
-        self.btn_3d.setCheckable(True)
-        self.btn_3d.setFixedWidth(42)
-        self.btn_3d.setToolTip("3D 立体视图：左键在面上放方块，右键拖动转视角")
-        self.btn_3d.clicked.connect(lambda: self.switch_view("3d"))
-        bh.addWidget(self.btn_3d)
         self.btn_undo = SoftBtn(self.win, "撤销", "soft", small=True)
         self.btn_undo.setMinimumWidth(56)
         self.btn_undo.clicked.connect(self.undo)
@@ -1236,6 +1082,12 @@ class MapEditPage(QWidget):
         self.btn_redo.setMinimumWidth(56)
         self.btn_redo.clicked.connect(self.redo)
         bh.addWidget(self.btn_redo)
+        self.btn_game = SoftBtn(self.win, "应用到游戏", "soft", small=True)
+        self.btn_game.setMinimumWidth(92)
+        self.btn_game.setToolTip("把改动刷进正在运行的存档：Java 版走实时编辑模组（不用退世界），"
+                                "基岩版走行为包函数（游戏里要开着世界）")
+        self.btn_game.clicked.connect(self.apply_to_game)
+        bh.addWidget(self.btn_game)
         self.btn_save = Btn(self.win, "保存", "accent", small=True)
         self.btn_save.setMinimumWidth(64)
         self.btn_save.clicked.connect(self.save)
@@ -1257,7 +1109,7 @@ class MapEditPage(QWidget):
         tools.setSpacing(6)
         self.tool_btns: dict[str, ToolBtn] = {}
         for key, text, tip in (("brush", "画笔", "左键拖动直接画"),
-                               ("erase", "删除", "左键点击/拖动删方块：2D 删当前 Y 层，3D 删点中的那格"),
+                               ("erase", "删除", "左键点击/拖动删方块：删掉当前 Y 层的方块"),
                                ("select", "选区", "左键拖一个矩形"),
                                ("pick", "吸管", "左键吸取方块")):
             b = ToolBtn(self.win, text, "soft", small=True)
@@ -1368,29 +1220,106 @@ class MapEditPage(QWidget):
         sv.addStretch(1)
         body.addWidget(side)
 
-        # 右侧地图（顶天立地占满整列）：2D 切片 / 3D 立体，同一个 session
-        self.view = MapView(self.win)
-        self.view.hovered.connect(self._on_hover)
-        self.view.picked.connect(self._on_picked)
-        self.view.edited.connect(self._after_edit)
-        self.view.selection_changed.connect(self._on_selection_changed)
-        self.view.undo_req.connect(self.undo)
-        self.view.redo_req.connect(self.redo)
+        # 右侧地图（顶天立地占满整列）：俯视切片
+        #
+        # 这块画布**不能**在页面还藏在 QStackedWidget 里的时候建：Qt 会给它算错绘制区域
+        # （paintEvent 照常被调用、单独 grab() 也对，但屏幕上永远是一片白或直接透到桌面，
+        # 鼠标也点不到；把尺寸缩到 900×600 以下又能画出来）。所以这里只放一个空的占位格，
+        # 等编辑器页真的显示出来（open_world 里切完页）再调 _make_view() 把 MapView 建进去。
+        self.view_host = QWidget(outer)
+        self.view_host.setMinimumSize(360, 280)
+        hv = QVBoxLayout(self.view_host)
+        hv.setContentsMargins(0, 0, 0, 0)
+        hv.setSpacing(0)
+        body.addWidget(self.view_host, 1)
 
-        self.view3d = MapView3D(self.win)
-        self.view3d.hovered.connect(self._on_hover)
-        self.view3d.picked.connect(self._on_picked)
-        self.view3d.edited.connect(self._after_edit)
-        self.view3d.undo_req.connect(self.undo)
-        self.view3d.redo_req.connect(self.redo)
-
-        self.view_box = QStackedWidget()
-        self.view_box.setStyleSheet("QStackedWidget { background: transparent; }")
-        self.view_box.addWidget(self.view)
-        self.view_box.addWidget(self.view3d)
-        body.addWidget(self.view_box, 1)
+        # 画布右上角的小模式选择框：普通模式 / 俯视模式，二选一（互斥）
+        self.mode_box = Card(self.win, tier="card")
+        self.mode_box.setParent(self.view_host)
+        mb = QHBoxLayout(self.mode_box)
+        mb.setContentsMargins(8, 5, 8, 5)
+        mb.setSpacing(5)
+        mb.addWidget(self.win.lab("模式", "dim", 9))
+        self.mode_btns: dict[str, ToolBtn] = {}
+        for key, text, tip in (
+                ("layer", "普通", "只看当前 Y 层：画笔、吸管、选区都作用在这一层"
+                                  "（吸到空气就吸不到东西）"),
+                ("top", "俯视", "从上往下看：吸的是这一列最上面那块方块，"
+                                "画笔改的也是表面；选区 = 整根柱子（基岩层到世界顶）")):
+            b = ToolBtn(self.win, text, "soft", small=True)
+            b.setCheckable(True)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, k=key: self.set_mode(k))
+            mb.addWidget(b)
+            self.mode_btns[key] = b
+        self.mode_btns["layer"].setChecked(True)
+        self.mode_box.adjustSize()
+        self.view_host.installEventFilter(self)
         v.addLayout(body, 1)
         return outer
+
+    # ---------------------------------------------------------------- 模式
+    def set_mode(self, key: str) -> None:
+        key = key if key in ("layer", "top") else "layer"
+        self._mode = key
+        for k, b in self.mode_btns.items():
+            b.setChecked(k == key)
+        if self._view is not None:
+            self._view.set_mode(key)
+        self.sp_y.setEnabled(key == "layer")
+        self.btn_ground.setEnabled(key == "layer")
+        if key == "top":
+            self.lbl_hover.setText("俯视模式：鼠标下面是这一列最上面那块方块")
+        self._on_selection_changed()
+        self._refresh_hint()
+
+    def _sel_ys(self) -> list:
+        """选区要动哪几层：普通模式 = 当前 Y 一层；俯视模式 = 整根柱子。"""
+        s = self.session
+        if s is None:
+            return []
+        if self._mode == "top":
+            return list(range(s.y_min, s.y_max + 1))
+        return [self.view.y]
+
+    def eventFilter(self, obj, ev):  # noqa: N802
+        if obj is getattr(self, "view_host", None) and ev.type() == QEvent.Resize:
+            self._place_mode_box()
+        return super().eventFilter(obj, ev)
+
+    def _place_mode_box(self) -> None:
+        box = getattr(self, "mode_box", None)
+        if box is None:
+            return
+        box.adjustSize()
+        box.move(max(8, self.view_host.width() - box.width() - 10), 10)
+        box.raise_()
+
+    # ================================================================ 画布（懒建）
+    @property
+    def view(self) -> "MapView":
+        if self._view is None:
+            self._make_view()
+        return self._view
+
+    def _make_view(self) -> "MapView":
+        v = MapView(self.win, self.view_host)
+        v.hovered.connect(self._on_hover)
+        v.picked.connect(self._on_picked)
+        v.edited.connect(self._after_edit)
+        v.selection_changed.connect(self._on_selection_changed)
+        v.undo_req.connect(self.undo)
+        v.redo_req.connect(self.redo)
+        v.set_block(self._block)
+        v.set_radius(self._radius)
+        v.set_tool(self._tool)
+        v.set_y(self._y)
+        v.set_mode(self._mode)
+        v.apply_theme()
+        self.view_host.layout().addWidget(v, 1)
+        v.show()
+        self._view = v
+        return v
 
     # ================================================================ 打开 / 关闭世界
     def open_world(self, w: dict) -> bool:
@@ -1424,6 +1353,7 @@ class MapEditPage(QWidget):
 
         # 方块下拉框
         self._choices = s.block_choices()
+        self._extra = []
         self.ed_search.blockSignals(True)
         self.ed_search.setText("")
         self.ed_search.blockSignals(False)
@@ -1443,8 +1373,15 @@ class MapEditPage(QWidget):
             self.view.set_block(self._choices[0][0])
 
         # 地图视图
+        # 原版 16×16 贴图：从本机 Java 版本 jar 里取，取不到就用纯色兜底
+        if self._view is None or self._view.tex is None:
+            self._load_textures()
+        # 先把编辑器页亮出来，再建画布 —— 画布必须诞生在「已经能在屏幕上看到」的状态下，
+        # 否则 Qt 会算坏它的绘制区域（屏幕上永远白/透桌面、鼠标也点不中）。
+        self.stack.setCurrentIndex(1)
+        self._place_mode_box()
+        self._refresh_hint()
         self.set_tool("brush")
-        self.view3d.set_session(None)
         self.view.set_session(s)
         self.view.set_radius(int(self.sp_radius.value()) - 1)
         cx, cz = s.center()
@@ -1454,8 +1391,7 @@ class MapEditPage(QWidget):
         self._on_hover(-1, -1, -1, None)
         self._after_edit()
         self.lbl_msg.setText(f"已打开「{s.title}」，共 {s.chunks_n} 个区块。改完点右上角「保存」。")
-        self.stack.setCurrentIndex(1)
-        self.switch_view("3d" if self.view_box.currentIndex() == 1 else "2d")
+        self.view.setFocus()
         return True
 
     @staticmethod
@@ -1474,7 +1410,7 @@ class MapEditPage(QWidget):
             y = 64
         return max(s.y_min, min(s.y_max, int(y)))
 
-    # ================================================================ 维度 / 2D·3D
+    # ================================================================ 维度
     def _set_badge(self) -> None:
         s = self.session
         if s is None:
@@ -1547,6 +1483,7 @@ class MapEditPage(QWidget):
         self.sp_y.setValue(y)
         self.sp_y.blockSignals(False)
         self._choices = s.block_choices()
+        self._extra = []
         self._fill_block_combo(keep_value=None)
         self.cb_src.blockSignals(True)
         self.cb_src.clear()
@@ -1558,57 +1495,35 @@ class MapEditPage(QWidget):
         self.view.set_y(y)
         cx, cz = s.center()
         self.view.center_on(cx + 0.5, cz + 0.5)
-        self.view3d.set_session(None)
         self._set_badge()
         self._on_selection_changed()
         self._after_edit()
-        if self.view_box.currentIndex() == 1:
-            self.view3d.set_session(s)
         self.lbl_msg.setText(f"已切到「{label}」，{s.chunks_n} 个区块。")
 
-    def switch_view(self, which: str) -> None:
-        is3d = which == "3d"
-        self.btn_2d.setChecked(not is3d)
-        self.btn_3d.setChecked(is3d)
-        self.view_box.setCurrentIndex(1 if is3d else 0)
+    def switch_view(self, which: str = "2d") -> None:
+        """只剩一套 2D 视图了：这里只负责把当前 session / 画笔 / 半径同步过去。"""
         s = self.session
         if s is not None:
-            if is3d:
-                if self.view3d.session is not s:
-                    self.view3d.set_session(s)
-                self.view3d.set_block(self.view.block)
-                self.view3d.set_radius(int(self.sp_radius.value()) - 1)
-                self.view3d.set_tool("brush" if self.view.tool == "select" else self.view.tool)
-            else:
-                if self.view.session is not s:
-                    self.view.set_session(s)
-                self.view.set_radius(int(self.sp_radius.value()) - 1)
-                self.view.set_y(self.sp_y.value())
-                self.view.update()
+            if self.view.session is not s:
+                self.view.set_session(s)
+            self.view.set_radius(int(self.sp_radius.value()) - 1)
+            self.view.set_y(self.sp_y.value())
+            self.view.update()
         self._refresh_hint()
-        (self.view3d if is3d else self.view).setFocus()
+        self.view.setFocus()
 
     def _refresh_hint(self) -> None:
-        is3d = self.view_box.currentIndex() == 1
-        self.sp_y.setEnabled(not is3d)
-        self.btn_ground.setEnabled(not is3d)
-        if "select" in self.tool_btns:
-            self.tool_btns["select"].setEnabled(not is3d)
-            if is3d and self.tool_btns["select"].isChecked():
-                self.set_tool("brush")
-        self.btn_fill.setEnabled(not is3d)
-        self.btn_replace.setEnabled(not is3d)
-        if is3d:
+        if self._mode == "top":
             self.lbl_hint.setText(
-                "3D 操作：左键 = 在对着的那一面外侧放方块；「删除」工具（或按住 Shift 左键）= 挖掉点中的方块，"
-                "可按住拖动连删；右键拖动 = 转视角；中键拖动 = 平移；滚轮 = 以光标为中心缩放；"
-                "R = 视角复位。Ctrl+Z 撤销，Ctrl+Y 重做。矩形选区/替换请切回 2D。")
+                "俯视模式：画布画的是每列最上面那块方块（地表），画笔 / 删除改的也是表面；"
+                "吸管吸的是看到的那块；选区 = 整根柱子（基岩层到世界顶），填充 / 替换会灌满整列。"
+                "右键或中键拖动 = 平移；滚轮 = 缩放；Ctrl+Z 撤销；Ctrl+Y 重做。")
         else:
             self.lbl_hint.setText(
-                "操作说明：左键 = 用当前工具（「删除」= 删掉当前 Y 层的方块，画笔大小可拖一片）；"
-                "当前 Y 层是空气的格子会透出底下最近的方块（压暗显示）；"
+                "普通模式：左键 = 用当前工具（「删除」= 删掉当前 Y 层的方块，画笔大小可拖一片）；"
+                "空气格会透出底下最近的方块（压暗显示）；"
                 "右键或中键拖动 = 平移；滚轮 = 以光标为中心缩放；"
-                "Ctrl+Z 撤销；Ctrl+Y 重做。保存前会自动把要改的文件备份成 .bak。")
+                "Ctrl+Z 撤销；Ctrl+Y 重做。保存前会自动把要修改的文件备份成 .bak。")
 
     def back(self) -> None:
         s = self.session
@@ -1620,22 +1535,57 @@ class MapEditPage(QWidget):
         self._confirm_discard = False
         self.btn_back.setText("← 世界列表")
         self.session = None
-        self.view.set_session(None)
-        self.view3d.set_session(None)
-        self.switch_view("2d")
+        if self._view is not None:
+            self._view.set_session(None)
+        self._refresh_hint()
         self.stack.setCurrentIndex(0)
         self.refresh_list()
+
+    # ================================================================ 贴图
+    def _load_textures(self) -> bool:
+        """找一份原版方块贴图（Java 版本 jar 里自带），找不到就保持纯色。"""
+        from core import textures as TEX
+
+        dirs = []
+        try:
+            dirs.append(self.win.mc_dir())
+        except Exception:  # noqa: BLE001
+            pass
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        dirs.append(os.path.join(here, ".minecraft"))
+        ver = ""
+        try:
+            ver = str(self.win.cfg.get("last_version") or "")
+        except Exception:  # noqa: BLE001
+            ver = ""
+        for d in dirs:
+            if not d or not os.path.isdir(d):
+                continue
+            try:
+                pack = TEX.find_pack(d, prefer_version=ver)
+            except Exception:  # noqa: BLE001
+                pack = None
+            if pack is not None:
+                self.tex_pack = pack
+                self.view.set_textures(pack)
+                self.win.log(f"[地图编辑器] 贴图：{pack.jar_path}（{pack.block_texture_count()} 张方块图）",
+                             "dim")
+                return True
+        self.tex_pack = None
+        self.win.log("[地图编辑器] 没找到原版方块贴图，先用纯色方块显示", "dim")
+        return False
 
     # ================================================================ 方块下拉框
     def _fill_block_combo(self, keep_value="__keep__") -> None:
         if keep_value == "__keep__":
-            keep_value = self.view.block
+            keep_value = self._block
+        cand = self._choices + self._extra
         q = (self.ed_search.text() or "").strip().lower()
         if q:
-            self._filtered = [(v, t) for (v, t) in self._choices
+            self._filtered = [(v, t) for (v, t) in cand
                               if q in str(v).lower() or q in str(t).lower()]
         else:
-            self._filtered = list(self._choices)
+            self._filtered = list(cand)
         self.cb_block.blockSignals(True)
         self.cb_block.clear()
         for val, text in self._filtered:
@@ -1645,8 +1595,9 @@ class MapEditPage(QWidget):
             if val == keep_value:
                 idx = i
                 break
-        if idx < 0 and keep_value is not None and q:
-            # 搜索过滤后当前方块不在列表里：保留它，置顶显示
+        if idx < 0 and keep_value is not None:
+            # 当前方块不在候选里（吸管吸到的命令方块、模组方块等）：置顶保留，
+            # 绝不能悄悄换成列表第一项 —— 那正是「吸什么都变石头」的原因
             self._filtered.insert(0, (keep_value, ME.block_label(keep_value)))
             self.cb_block.insertItem(0, ME.block_label(keep_value), keep_value)
             idx = 0
@@ -1656,9 +1607,9 @@ class MapEditPage(QWidget):
         self.cb_block.blockSignals(False)
         if idx >= 0:
             val = self._filtered[idx][0]
-            if val != self.view.block:
-                self.view.set_block(val)
-            self.view3d.set_block(val)
+            self._block = val
+            if self._view is not None:
+                self._view.set_block(val)
             self._update_swatch()
 
     def _on_block_changed(self, idx: int) -> None:
@@ -1667,13 +1618,14 @@ class MapEditPage(QWidget):
         val = self.cb_block.itemData(idx)
         if val is None:
             return
-        self.view.set_block(val)
-        self.view3d.set_block(val)
+        self._block = val
+        if self._view is not None:
+            self._view.set_block(val)
         self._update_swatch()
 
     def _update_swatch(self) -> None:
         """当前方块的颜色小方块。"""
-        col = ME.block_color(self.view.block)
+        col = ME.block_color(self._block)
         pal = self.win.pal
         if col is None:
             self.swatch.setStyleSheet(
@@ -1688,9 +1640,13 @@ class MapEditPage(QWidget):
         self.ed_search.blockSignals(True)
         self.ed_search.setText("")
         self.ed_search.blockSignals(False)
+        if value not in [v for v, _t in self._choices]:
+            if value not in [v for v, _t in self._extra]:
+                self._extra.append((value, ME.block_label(value)))
         self._fill_block_combo(keep_value=value)
-        self.view.set_block(value)
-        self.view3d.set_block(value)
+        self._block = value
+        if self._view is not None:
+            self._view.set_block(value)
         self._update_swatch()
 
     # ================================================================ 工具与操作
@@ -1699,29 +1655,26 @@ class MapEditPage(QWidget):
             return
         for k, b in self.tool_btns.items():
             b.setChecked(k == key)
-        self.view.set_tool(key)
-        self.view3d.set_tool(key)
-        self.view.setFocus()
+        self._tool = key
+        if self._view is not None:
+            self._view.set_tool(key)
+            self._view.setFocus()
 
     def _on_radius_changed(self, val: int) -> None:
-        r = int(val) - 1
-        self.view.set_radius(r)
-        self.view3d.set_radius(r)
+        self._radius = int(val) - 1
+        if self._view is not None:
+            self._view.set_radius(self._radius)
 
     def _on_y_changed(self, val: int) -> None:
-        self.view.set_y(int(val))
-        self.view3d.set_y(int(val))
+        self._y = int(val)
+        if self._view is not None:
+            self._view.set_y(self._y)
         self._on_hover(*self._pos_args())
 
     def _pos_args(self):
-        if self.session is None:
+        if self.session is None or self._view is None:
             return (-1, -1, -1, None)
-        if self.view_box.currentIndex() == 1:
-            h = self.view3d.hover
-            if h is None:
-                return (-1, -1, -1, None)
-            return (h[0], h[1], h[2], self.session.get_block(h[0], h[1], h[2]))
-        v = self.view
+        v = self._view
         if v.hover is None:
             return (-1, -1, -1, None)
         hx, hz = v.hover
@@ -1751,8 +1704,8 @@ class MapEditPage(QWidget):
         else:
             what = ME.block_label(block)
         txt = f"X {x} · Y {y} · Z {z}\n{what}"
-        if block is not None and ME.is_air(block) and self.view_box.currentIndex() == 0:
-            # 2D 里空气格会透出下面最近的方块，这里顺便告诉你是哪一格
+        if block is not None and ME.is_air(block):
+            # 空气格会透出下面最近的方块，这里顺便告诉你是哪一格
             sb, sd = MapView._see_below(self.session, x, y, z)
             if sb is not None:
                 txt += f"\n底下透出：{ME.block_label(sb)} · Y {y - sd}"
@@ -1773,7 +1726,12 @@ class MapEditPage(QWidget):
         x0, z0, x1, z1 = sel
         w = x1 - x0 + 1
         h = z1 - z0 + 1
-        self.lbl_sel.setText(f"选区：X {x0}~{x1} · Z {z0}~{z1}（{w}×{h} = {w * h} 格，Y={self.view.y}）")
+        if self._mode == "top":
+            self.lbl_sel.setText(
+                f"选区：X {x0}~{x1} · Z {z0}~{z1}（{w}×{h} 列 = {w * h} 根柱子，"
+                f"整列 Y 到底）")
+        else:
+            self.lbl_sel.setText(f"选区：X {x0}~{x1} · Z {z0}~{z1}（{w}×{h} = {w * h} 格，Y={self.view.y}）")
 
     def _need_selection(self) -> tuple[int, int, int, int] | None:
         sel = self.view.norm_selection()
@@ -1790,16 +1748,26 @@ class MapEditPage(QWidget):
         if sel is None:
             return
         x0, z0, x1, z1 = sel
-        y = self.view.y
+        ys = self._sel_ys()
+        if not ys:
+            return
+        whole = len(ys) > 1
+        if whole:
+            self.lbl_msg.setText(f"正在填充整根柱子（{len(ys)} 层 × {x1 - x0 + 1}×{z1 - z0 + 1} 格）…")
+            QApplication.processEvents()
+        n = 0
         try:
-            n = s.fill(x0, z0, x1, z1, y, self.view.block)
+            for yy in ys:
+                n += s.fill(x0, z0, x1, z1, yy, self.view.block)
         except ME.MapError as e:
             self.lbl_msg.setText(f"填充失败：{e}")
             return
+        self.view._top_cache.clear()
         self.view.update()
         self._after_edit()
+        where = f"整根柱子 Y {ys[0]}~{ys[-1]}" if whole else f"Y={ys[0]}"
         if n:
-            self.lbl_msg.setText(f"已填充 {n} 格：" + ME.block_label(self.view.block) + f"（Y={y}）")
+            self.lbl_msg.setText(f"已填充 {n} 格：" + ME.block_label(self.view.block) + f"（{where}）")
         else:
             self.lbl_msg.setText("选区里本来就已经全是这种方块了，没改东西")
 
@@ -1819,16 +1787,26 @@ class MapEditPage(QWidget):
             self.lbl_msg.setText("「被替换的方块」和「当前方块」是同一种，换了等于没换")
             return
         x0, z0, x1, z1 = sel
-        y = self.view.y
+        ys = self._sel_ys()
+        if not ys:
+            return
+        whole = len(ys) > 1
+        if whole:
+            self.lbl_msg.setText(f"正在替换整根柱子（{len(ys)} 层）…")
+            QApplication.processEvents()
+        n = 0
         try:
-            n = s.replace(x0, z0, x1, z1, y, src, dst)
+            for yy in ys:
+                n += s.replace(x0, z0, x1, z1, yy, src, dst)
         except ME.MapError as e:
             self.lbl_msg.setText(f"替换失败：{e}")
             return
+        self.view._top_cache.clear()
         self.view.update()
         self._after_edit()
+        where = f"整根柱子 Y {ys[0]}~{ys[-1]}" if whole else f"Y={ys[0]}"
         if n:
-            self.lbl_msg.setText(f"已把 {n} 格「{ME.block_label(src)}」换成「{ME.block_label(dst)}」（Y={y}）")
+            self.lbl_msg.setText(f"已把 {n} 格「{ME.block_label(src)}」换成「{ME.block_label(dst)}」（{where}）")
         else:
             self.lbl_msg.setText(f"选区里没有「{ME.block_label(src)}」，没改东西")
 
@@ -1864,10 +1842,6 @@ class MapEditPage(QWidget):
         s = self.session
         if s is None:
             return
-        try:
-            self.view3d.invalidate()
-        except RuntimeError:
-            pass
         self.btn_undo.setEnabled(s.can_undo())
         self.btn_redo.setEnabled(s.can_redo())
         self.lbl_dirty.setText("● 有没保存的改动" if s.dirty else "")
@@ -1908,10 +1882,106 @@ class MapEditPage(QWidget):
         self._after_edit()
         return True
 
+    # ================================================================ 刷进游戏
+    def apply_to_game(self) -> None:
+        """把本次改动导出成行为包函数，再让游戏自己执行 /function。
+
+        顺序很重要：先把改动落盘（保证磁盘和游戏说的是同一件事），再生成函数，
+        最后才把窗口抢到前台敲键盘 —— 万一中途失败，存档也已经是保存好的状态。
+        """
+        s = self.session
+        if s is None:
+            return
+        if s.platform == "java":
+            self._apply_java(s)
+            return
+        if not s.changes:
+            self.lbl_msg.setText("还没有改动可以刷进游戏")
+            return
+        if s.dirty:
+            if not self.save():
+                return
+        try:
+            runs = mcfunc.write_changes(s.world_dir, s.changes)
+        except Exception as e:  # noqa: BLE001
+            self.lbl_msg.setText(f"生成函数失败：{e}")
+            self.win.log(f"[地图编辑器] 生成函数失败：{e}", "err")
+            return
+        if not runs:
+            self.lbl_msg.setText("没有可执行的命令")
+            return
+        try:
+            new_reg = mcfunc.register_pack(s.world_dir)
+        except Exception as e:  # noqa: BLE001
+            self.lbl_msg.setText(f"写世界行为包配置失败：{e}")
+            self.win.log(f"[地图编辑器] 注册行为包失败：{e}", "err")
+            return
+        n = len(s.changes)
+        if new_reg:
+            self.lbl_msg.setText(
+                f"已生成 {len(runs)} 个函数、共 {n} 格，并首次启用「MorningLauncher 编辑桥」行为包。"
+                "这一步必须回主菜单重进一次世界才生效 —— 重进后再点一次这个按钮。")
+            self.win.log("[地图编辑器] 行为包已注册，需要重进世界一次", "warn")
+            return
+        self.lbl_msg.setText(f"正在把 {n} 格刷进游戏（{len(runs)} 条命令）…")
+        QApplication.processEvents()
+        # 先 /reload 让游戏重新读行为包里的函数文件，否则跑的还是上一轮的内容
+        res = winkey.send_commands(["/reload"] + runs, per_cmd_delay=1.7, wait_first=0.55)
+        if not res["ok"]:
+            self.lbl_msg.setText(
+                f"{res['error']}。函数已写好，回到游戏里手动执行：/reload → {runs[0]}"
+                + (f" … 共 {len(runs)} 条" if len(runs) > 1 else ""))
+            self.win.log(f"[地图编辑器] 刷进游戏失败：{res['error']}", "warn")
+            return
+        self.lbl_msg.setText(
+            f"已把 {n} 格刷进游戏（发了 {res['sent']} 条命令）。游戏里就站在改动附近的话，"
+            "现在就能看见变化。")
+        self.win.log(f"[地图编辑器] 已刷进游戏：{n} 格 / {res['sent']} 条命令", "ok")
+        self.win.status.setText(f"地图改动已刷进游戏：{s.title}")
+        s.changes.clear()
+        self._after_edit()
+
+    def _apply_java(self, s) -> None:
+        """Java 版：走游戏里那个 Fabric 模组开的本地端口，直接改内存里的世界。
+
+        好处是游戏不用退出、不用重进世界、也不用保存 —— 画完立刻能看见。
+        """
+        if not s.changes:
+            self.lbl_msg.setText("还没有改动可以刷进游戏")
+            return
+        pong = liveedit.ping()
+        if not pong:
+            self.lbl_msg.setText(
+                "连不上游戏里的实时编辑端口（127.0.0.1:25588）。检查："
+                "① 启动器里选的实例装了 MorningLauncher 实时编辑模组（ml_liveedit）；"
+                "② 游戏已经进入世界（在主菜单时端口是关的）。")
+            self.win.log("[地图编辑器] Java 实时编辑：端口没开", "warn")
+            return
+        n = len(s.changes)
+        self.lbl_msg.setText(f"正在把 {n} 格推进游戏…")
+        QApplication.processEvents()
+        try:
+            sent = liveedit.push(s.changes)
+        except liveedit.LiveEditError as e:
+            self.lbl_msg.setText(f"游戏那边拒了：{e}")
+            self.win.log(f"[地图编辑器] 实时编辑失败：{e}", "err")
+            return
+        except OSError as e:
+            self.lbl_msg.setText(f"发送失败：{e}。游戏还开着吗？")
+            self.win.log(f"[地图编辑器] 实时编辑失败：{e}", "err")
+            return
+        self.lbl_msg.setText(
+            f"已把 {sent} 格推进正在运行的存档（{pong}）。游戏里走回去就能看见，"
+            "区块会自己刷新；不用退出，也不用保存。")
+        self.win.log(f"[地图编辑器] 实时编辑：{sent} 格已推进游戏", "ok")
+        self.win.status.setText(f"改动已实时刷进游戏：{s.title}")
+        s.changes.clear()
+        self._after_edit()
+
     # ================================================================ 转发
     def apply_theme(self) -> None:
-        self.view.apply_theme()
-        self.view3d.apply_theme()
+        if self._view is not None:
+            self._view.apply_theme()
         self.win.style_widgets(self)
         for b in self.tool_btns.values():
             try:
@@ -1926,9 +1996,9 @@ class MapEditPage(QWidget):
             if self.session.dirty:
                 return
             self.session = None
-            self.view.set_session(None)
-            self.view3d.set_session(None)
-            self.switch_view("2d")
+            if self._view is not None:
+                self._view.set_session(None)
+            self._refresh_hint()
             self._confirm_discard = False
             self.btn_back.setText("← 世界列表")
         if self.stack.currentIndex() != 0:

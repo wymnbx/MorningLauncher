@@ -89,7 +89,23 @@ def main():
             send_mouse(v, QEvent.MouseMove, cx + 40, cy + 30, Qt.NoButton, Qt.NoButton)
             QTest.qWait(400)
             win.grab().save(os.path.join(BASE, "uiqt", "me3.png"))    # 选区 + 填充后
-        print("OK me1.png me2.png me3.png")
+
+            # me4：透明/细线方块（红石线、玻璃、火把、灯笼、花盆、铁栏杆）看贴图
+            gx = int(v.vx + (v.width() * 0.45) / v.scale)
+            gz = int(v.vz + (v.height() * 0.45) / v.scale)
+            ty = v.top_cell(gx, gz)[0]
+            if ty is not None:
+                for i, b in enumerate(("redstone_wire", "glass", "redstone_torch", "lantern",
+                                       "flower_pot", "iron_bars")):
+                    for k in range(7):
+                        v.session.paint(gx + i * 2, gz + k, ty, "minecraft:" + b, 0)
+                for i in range(6):
+                    for k in range(7):
+                        v.drop_cell_cache(gx + i * 2, gz + k)
+                send_mouse(v, QEvent.MouseMove, cx + 40, cy + 30, Qt.NoButton, Qt.NoButton)
+                QTest.qWait(400)
+                win.grab().save(os.path.join(BASE, "uiqt", "me4.png"))
+        print("OK me1.png me2.png me3.png me4.png")
     finally:
         win._content_folders = real_folders
         win.close()

@@ -108,6 +108,10 @@ def bed_dim_id(dim) -> int:
 # id（不带命名空间）→ 中文名
 BLOCK_NAMES = {
     "air": "空气", "cave_air": "洞穴空气", "void_air": "虚空空气", "structure_void": "结构空位",
+    "command_block": "命令方块", "chain_command_block": "连锁命令方块",
+    "repeating_command_block": "循环命令方块", "barrier": "屏障", "light": "光源方块",
+    "structure_block": "结构方块", "dragon_egg": "龙蛋", "beacon": "信标", "spawner": "刷怪笼",
+    "hopper": "漏斗", "note_block": "音符盒", "jukebox": "唱片机", "bone_block": "骨块",
     "stone": "石头", "granite": "花岗岩", "diorite": "闪长岩", "andesite": "安山岩",
     "cobblestone": "圆石", "mossy_cobblestone": "苔石", "deepslate": "深板岩",
     "cobbled_deepslate": "深板岩圆石", "tuff": "凝灰岩", "calcite": "方解石",
@@ -227,14 +231,135 @@ def cn_name(block) -> str:
     return BLOCK_NAMES.get(k, k)
 
 
+# ---------------------------------------------------------------- 中文名拼装
+# 方块 id 按词拆开逐个翻译再拼起来：overworld 里绝大多数方块都能这么得到中文名。
+_CN_WORDS = {
+    # 颜色 / 明暗
+    "white": "白色", "orange": "橙色", "magenta": "品红色", "light_blue": "淡蓝色",
+    "yellow": "黄色", "lime": "黄绿色", "pink": "粉红色", "gray": "灰色",
+    "light_gray": "淡灰色", "cyan": "青色", "purple": "紫色", "blue": "蓝色",
+    "brown": "棕色", "green": "绿色", "red": "红色", "black": "黑色",
+    "dark": "深色", "pale": "苍白", "light": "淡",
+    # 木种
+    "oak": "橡木", "spruce": "云杉", "birch": "白桦", "jungle": "丛林",
+    "acacia": "金合欢", "cherry": "樱花", "mangrove": "红树", "bamboo": "竹",
+    "crimson": "绯红", "warped": "诡异", "stripped": "去皮",
+    # 形状 / 构件
+    "planks": "木板", "slab": "台阶", "stairs": "楼梯", "fence": "栅栏",
+    "gate": "栅栏门", "door": "门", "trapdoor": "活板门", "sign": "告示牌",
+    "hanging": "悬挂", "button": "按钮", "pressure": "压力", "plate": "板",
+    "leaves": "树叶", "sapling": "树苗", "log": "原木", "wood": "木头",
+    "hyphae": "菌丝体", "stem": "菌柄", "roots": "根", "sprouts": "苗",
+    "bricks": "砖", "brick": "砖", "tiles": "瓦", "pane": "板", "bars": "栏杆",
+    "wall": "墙", "carpet": "地毯", "bed": "床", "banner": "旗帜", "candle": "蜡烛",
+    "glass": "玻璃", "stained": "染色", "wool": "羊毛", "concrete": "混凝土",
+    "powder": "粉末", "terracotta": "陶瓦", "glazed": "带釉", "shulker": "潜影",
+    "box": "盒", "carpet_": "地毯",
+    # 石材 / 地形
+    "stone": "石", "cobblestone": "圆石", "mossy": "苔藓", "cracked": "裂纹",
+    "chiseled": "雕纹", "polished": "抛光", "smooth": "平滑", "cut": "切制",
+    "deepslate": "深板岩", "cobbled": "碎", "tuff": "凝灰岩", "calcite": "方解石",
+    "dripstone": "滴水石", "pointed": "尖", "netherrack": "下界岩", "quartz": "石英",
+    "purpur": "紫珀", "prismarine": "海晶石", "dark_prismarine": "暗海晶石",
+    "blackstone": "黑石", "basalt": "玄武岩", "soul": "灵魂", "soul_sand": "灵魂沙",
+    "sand": "沙", "gravel": "沙砾", "clay": "黏土", "mud": "泥", "packed": "紧密",
+    "ice": "冰", "snow": "雪", "dirt": "泥土", "grass": "草", "path": "小径",
+    "farmland": "耕地", "podzol": "灰化土", "mycelium": "菌丝体", "end_stone": "末地石",
+    "obsidian": "黑曜石", "bedrock": "基岩", "sponge": "海绵", "sculk": "幽匿",
+    "amethyst": "紫水晶", "budding": "芽", "copper": "铜", "oxidized": "氧化",
+    "weathered": "风化", "exposed": "斑驳", "waxed": "打蜡", "grate": "格栅",
+    "resin": "树脂", "sulfur": "硫磺", "creaking": "嘎枝", "moss": "苔藓",
+    "heart": "心", "mosaic": "马赛克", "harness": "马铠", "bundle": "收纳袋",
+    "infested": "虫蚀", "reinforced": "加固", "heavy": "重质", "core": "核心",
+    # 矿石
+    "coal": "煤炭", "iron": "铁", "gold": "金", "diamond": "钻石", "emerald": "绿宝石",
+    "lapis": "青金石", "redstone": "红石", "netherite": "下界合金", "copper_ore": "铜矿石",
+    "ore": "矿石", "raw": "粗", "ancient": "远古", "debris": "残骸",
+    # 植物 / 装饰
+    "fern": "蕨", "large": "大型", "tall": "高", "short": "矮", "dead": "枯萎",
+    "bush": "灌木", "flower": "花", "tulip": "郁金香", "dandelion": "蒲公英",
+    "poppy": "虞美人", "cornflower": "矢车菊", "lily": "铃兰", "orchid": "兰花",
+    "allium": "绒球葱", "azure": "蓝花", "bluet": "蓝花", "oxeye": "滨菊",
+    "daisy": "雏菊", "sunflower": "向日葵", "lilac": "丁香", "rose": "玫瑰",
+    "peony": "牡丹", "vine": "藤蔓", "kelp": "海带", "seagrass": "海草",
+    "coral": "珊瑚", "tube": "管", "brain": "脑", "bubble": "气泡", "fire": "火",
+    "horn": "角", "fan": "扇", "sea": "海", "pickle": "腌菜", "cactus": "仙人掌",
+    "pumpkin": "南瓜", "melon": "西瓜", "carved": "雕刻", "jack": "南瓜灯",
+    "o": "的", "hay": "干草", "wheat": "小麦", "carrots": "胡萝卜",
+    "potatoes": "马铃薯", "beetroots": "甜菜根", "wart": "疣", "cocoa": "可可",
+    "berry": "浆果", "sweet": "甜", "cave": "洞穴", "glow": "发光",
+    "lichen": "地衣", "azalea": "杜鹃", "flowering": "盛开的", "spore": "孢子",
+    "blossom": "花", "mushroom": "蘑菇", "brown_mushroom": "棕色蘑菇",
+    "red_mushroom": "红色蘑菇", "lily_pad": "睡莲", "cobweb": "蜘蛛网",
+    # 功能方块
+    "crafting": "工作", "table": "台", "furnace": "熔炉", "blast": "高炉",
+    "smoker": "烟熏炉", "chest": "箱子", "barrel": "木桶", "hopper": "漏斗",
+    "dropper": "投掷器", "dispenser": "发射器", "piston": "活塞", "sticky": "黏性",
+    "observer": "侦测器", "repeater": "中继器", "comparator": "比较器",
+    "torch": "火把", "lantern": "灯笼", "campfire": "营火", "beacon": "信标",
+    "conduit": "潮涌核心", "spawner": "刷怪笼", "spawn": "刷怪", "egg": "蛋",
+    "dragon": "龙", "end": "末地", "portal": "传送门", "frame": "边框",
+    "enchanting": "附魔", "anvil": "铁砧", "chipped": "开裂的", "damaged": "损坏的",
+    "grindstone": "砂轮", "smithing": "锻造", "loom": "织布机", "cartography": "制图",
+    "fletching": "制箭", "stonecutter": "切石机", "lectern": "讲台",
+    "composter": "堆肥桶", "cauldron": "炼药锅", "brewing": "酿造", "stand": "台",
+    "bell": "钟", "note": "音符", "jukebox": "唱片机", "chest_boat": "运输船",
+    "daylight": "阳光", "detector": "探测器", "target": "标靶", "tripwire": "绊线",
+    "lever": "拉杆", "rail": "铁轨", "powered": "动力", "activator": "激活",
+    "minecart": "矿车", "tnt": "TNT", "firework": "烟花", "cake": "蛋糕",
+    "composter_": "堆肥桶", "beacon_": "信标",
+    # 下界 / 末地 / 新版本
+    "nether": "下界", "quartz_block": "石英块", "glowstone": "荧石", "magma": "岩浆块",
+    "shroomlight": "菌光体", "froglight": "蛙明灯", "ochre": "赭色",
+    "verdant": "青翠", "pearlescent": "珠光", "chorus": "紫颂", "purpur_block": "紫珀块",
+    "end_stone_bricks": "末地石砖", "sulfur_": "硫磺", "bone": "骨", "block": "块",
+    "fence_gate": "栅栏门", "sea_pickle": "海泡菜", "pressure_plate": "压力板",
+    "wire": "线", "dust": "粉", "pot": "花盆", "flower_pot": "花盆", "bud": "芽",
+    "chain": "锁链", "iron_bars": "铁栏杆", "ladder": "梯子", "scaffolding": "脚手架",
+    "vine_": "藤蔓", "cobblestone_": "圆石",
+}
+
+
+def block_cn(block) -> str:
+    """方块的中文名：整块命中就用 BLOCK_NAMES，否则按词拆开拼（翻不出就退回短 id）。"""
+    if block is None or isinstance(block, int):
+        return ""
+    k = short_id(block)
+    if k in BLOCK_NAMES:
+        return BLOCK_NAMES[k]
+    words = k.split("_")
+    out, i, hit = [], 0, False
+    while i < len(words):
+        for n in (4, 3, 2, 1):
+            if i + n > len(words):
+                continue
+            seg = "_".join(words[i:i + n])
+            cn = _CN_WORDS.get(seg)
+            if cn:
+                out.append(cn)
+                i += n
+                hit = True
+                break
+        else:
+            out.append(words[i])
+            i += 1
+    if not hit:
+        return k
+    # 只要还有没翻出来的英文词，就整体退回 id —— 免得出现「magic块」这种半中半英
+    for w in out:
+        if w and all(ord(c) < 128 for c in w) and not w.isdigit():
+            return k
+    return "".join(out)
+
+
 def block_label(block) -> str:
     """界面显示用：'石头 · minecraft:stone'。"""
     if isinstance(block, int):
         return f"运行时 ID {block}"
     if not block:
         return "未知方块"
-    cn = BLOCK_NAMES.get(short_id(block))
-    if cn and cn != block:
+    cn = block_cn(block)
+    if cn and cn != block and cn != short_id(block):
         return f"{cn} · {block}"
     return str(block)
 
@@ -1537,6 +1662,8 @@ class MapSession:
         self._cols: dict[tuple[int, int], list | None] = {}
         self._bed_records: dict | None = None
         self._saved_len = 0
+        # 本次会话改过哪些格（(x,y,z) → 最终方块值），导出 .mcfunction 刷进游戏时用
+        self.changes: dict[tuple, object] = {}
 
     # ---------------------------------------------------------------- 载入
     def load(self, progress=None) -> None:
@@ -1688,6 +1815,7 @@ class MapSession:
             if ok:
                 self.dirty = True
                 self._cols.pop((x >> 4, z >> 4), None)
+                self.changes[(x, y, z)] = default_namespaced(block)
             return ok
         ch = self.impl.chunk(x >> 4, z >> 4)
         if ch is None:
@@ -1696,6 +1824,7 @@ class MapSession:
         if ok:
             self.dirty = True
             self._cols.pop((x >> 4, z >> 4), None)
+            self.changes[(x, y, z)] = block
         return ok
 
     def card_height(self) -> int:
@@ -1781,6 +1910,9 @@ class MapSession:
 
     def drop_cols(self, cx: int, cz: int) -> None:
         self._cols.pop((cx, cz), None)
+        surf = getattr(self, "_v3d_surf", None)
+        if surf is not None:
+            surf.pop((cx, cz), None)   # 3D 渲染的列缓存跟着失效
 
     def surface_y(self, x: int, z: int, y_lo: int | None = None, y_hi: int | None = None) -> int | None:
         """这一列最高的非空气方块高度；整列都是空气返回 None。"""
@@ -1804,9 +1936,18 @@ class MapSession:
                 self._runtime_choices = [(rid, f"运行时 ID {rid}（{cnt} 格）") for rid, cnt in pairs]
             return list(self._runtime_choices)
         out = []
+        seen = set()
         for k in PRESET_BLOCKS:
             name = "minecraft:" + k
+            seen.add(k)
             out.append((name, f"{BLOCK_NAMES.get(k, k)} · {name}"))
+        # 预设之外，把方块名表里其余的也列出来：挖到的矿石、命令方块、羊毛混凝土这些
+        # 以前根本选不到，吸管吸一口还会被下拉框顶回「石头」。空气类不列（擦除有删除工具）。
+        for k in sorted(BLOCK_NAMES):
+            if k in seen or is_air(k) or k.startswith("flowing_"):
+                continue
+            name = "minecraft:" + k
+            out.append((name, f"{BLOCK_NAMES[k]} · {name}"))
         return out
 
     # ---------------------------------------------------------------- 改动

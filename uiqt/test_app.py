@@ -61,7 +61,8 @@ def main() -> int:
         for v in (0, 8, 20):
             w._radius_changed(v)
             pump(app, 0.15)
-            css = w.cards[0].styleSheet()
+            # 顶栏 / 页面现在是透明的（不再是一块板），找一个真正有底的卡片来看
+            css = next((c.styleSheet() for c in w.cards if c.tier == "card"), "")
             check(f"圆角 {v}px 生效",
                   int(w.cfg.get("glass_radius")) == v and f"border-radius: {v}px" in css,
                   css.split("border-radius: ")[-1][:6])
