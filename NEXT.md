@@ -3,6 +3,19 @@
 > 2026-12-13 中午更新。代码全部落盘在 `H:\mc\MCBEJA\MorningLauncher`，
 > `uiqt\app.py` / `core\bedrock.py` 编译通过，冒烟测试 32 项全过。
 
+## 2026-12-26 · Forge 版实时编辑模组
+
+- 新建 `F:\MOD\ForgeLiveEdit`（Forge MDK 26.4-67.0.4 + ForgeGradle 7.0.17），
+  同一个包名 `com.morninglauncher.liveedit`，`LiveEditServer` 直接复用（Mojmap 两边一致）。
+- 入口 `LiveEditForge`：`@Mod("ml_liveedit")`，构造里挂
+  `ServerStartedEvent.BUS` / `ServerStoppingEvent.BUS` / `TickEvent.ServerTickEvent.Post.BUS` /
+  `RegisterCommandsEvent.BUS`；`/mllive status|stop` 与 Fabric 版同款。
+- 首次构建要跑 mcmaven 反编译 MC，7 分钟；之后增量 14 秒。踩坑：把 Fabric 版的
+  `ServerTickEvents` import 和 `start()` 里那句 tick 注册带过来了，删掉才过。
+- 产物 `ml_liveedit-1.0.0.jar`（9,396 B），已装到
+  `.minecraft\java_versions\26.4-forge-67.0.4\mods\`。
+- Quilt 不用另做（兼容 Fabric 模组）；NeoForge 的 maven 连不上，暂缺。
+
 ## 2026-12-25 · v1.0.1：地图编辑器能直接改正在跑的世界
 
 **改动**：

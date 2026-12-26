@@ -754,3 +754,15 @@ Fabric 模组（`F:\MOD\JavaLiveEdit`，mod id `ml_liveedit`）。
 - 依赖 Fabric API；jar 已放进
   `.minecraft\java_versions\fabric-loader-0.20.1-26.4\mods\`（`ml_liveedit-1.0.0.jar` +
   `fabric-api-0.169.4+26.4.jar`）。换实例的话把这两个 jar 拷过去就行。
+
+#### 其他加载器
+
+- **Forge 26.4（67.0.4）**：`F:\MOD\ForgeLiveEdit` 是同一套协议的 Forge 版，
+  mods.toml 里 modId 同样是 `ml_liveedit`、loaderVersion `[67,)`。用的是新版事件总线
+  （`ServerStartedEvent.BUS` / `TickEvent.ServerTickEvent.Post.BUS` / `RegisterCommandsEvent.BUS`），
+  端口、命令、批量写入逻辑与 Fabric 版完全一致，编辑器那边不用区分。
+  jar 在 `.minecraft\java_versions\26.4-forge-67.0.4\mods\ml_liveedit-1.0.0.jar`（9,396 B）。
+- **Quilt**：Quilt Loader 本身兼容 Fabric 模组，装 Fabric 版 jar + Quilted Fabric API 即可，
+  不用另做一份。
+- **NeoForge**：`maven.neoforged.net` 与 `files.neoforged.net` 在这里都连不上（curl 超时，
+  国内镜像没有这个包），所以这轮没做出来。
